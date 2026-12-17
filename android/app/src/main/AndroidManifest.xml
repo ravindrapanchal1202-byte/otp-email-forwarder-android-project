@@ -9,10 +9,10 @@
     <!-- Optional: Used for receiver SIM verification lock -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
 
-    <!-- Require cellular telephony hardware to receive OTP SMS -->
+    <!-- Optional at install time so ROMs without explicit feature flag still install; runtime checks verify SIM/SMS capability -->
     <uses-feature
         android:name="android.hardware.telephony"
-        android:required="true" />
+        android:required="false" />
 
     <application
         android:name=".SmsForwarderApplication"

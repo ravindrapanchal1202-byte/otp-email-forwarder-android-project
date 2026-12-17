@@ -3,6 +3,7 @@ package com.smsforwarder.app.telephony
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.telephony.SmsManager
 import com.smsforwarder.app.sms.receiver.SmsDeliveredReceiver
 import com.smsforwarder.app.sms.receiver.SmsSentReceiver
@@ -22,8 +23,7 @@ interface TelephonyAdapter {
 }
 
 /**
- * Modern Android 13+ (API 33-35) TelephonyAdapter using strictly non-deprecated
- * context.getSystemService(SmsManager::class.java) and createForSubscriptionId().
+ * Modern TelephonyAdapter guarded cleanly for minSdk 26+ while avoiding deprecated pre-API-31 SmsManager APIs.
  */
 class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
 
@@ -35,6 +35,10 @@ class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
         subscriptionId: Int
     ): TelephonyAdapter.SendResult {
         return try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+                return TelephonyAdapter.SendResult.Failed("Direct SMS transmission requires Android 12+; OTP email forwarding remains active.")
+            }
+
             val baseSmsManager = context.getSystemService(SmsManager::class.java)
                 ?: return TelephonyAdapter.SendResult.Failed("SmsManager service unavailable on device")
 

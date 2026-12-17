@@ -31,6 +31,7 @@ Output APK: `android/app/build/outputs/apk/debug/app-debug.apk`
 3. Download `sms-forwarder-debug-apk` from the workflow **Artifacts** section.
 
 ## Installing & Configuring on Your Phone
-1. Copy `app-debug.apk` to your Android phone (Android 13+) and tap it to install (allow **Install unknown apps** if prompted).
-2. Open **OTP Email Forwarder** -> tap **Configure Email SMTP & App Password** -> enter your Yahoo/Gmail sender and a generated **App Password**.
-3. Grant `RECEIVE_SMS` permission and tap **Enable OTP Email Forwarding**.
+1. Copy `app-debug.apk` to your Android phone (Android 8.0+) and tap it to install (allow **Install unknown apps** if prompted). Do NOT install `app-release-unsigned.apk`.
+2. If you previously installed an older APK build, uninstall it first so the new build's signing certificate does not conflict.
+3. Open **OTP Email Forwarder** -> tap **Configure Email SMTP & App Password** -> enter your Yahoo/Gmail sender and a generated **App Password**.
+4. Grant `RECEIVE_SMS` permission (on Android 13+, tap the 3-dot menu in App Info -> **Allow restricted settings** if toggled off) and tap **Enable OTP Email Forwarding**.

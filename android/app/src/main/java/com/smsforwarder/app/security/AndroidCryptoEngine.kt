@@ -30,7 +30,7 @@ data class DecryptedSmsResult(
  * High-performance Android Native AES-256-GCM Cryptographic Engine (SEC-SMS-V2).
  *
  * Optimizations & Modern APIs:
- * - Uses standard java.util.Base64 (API 26+, minSdk 33) — fast and JVM unit-test compatible.
+ * - Uses standard java.util.Base64 (API 26+) — fast and JVM unit-test compatible.
  * - Reuses a single thread-safe SecureRandom instance instead of instantiating per encryption.
  * - Enforces 256-bit AES keys, keyed HMAC-SHA256 SIM binding, full AAD authentication,
  *   constant-time verification (MessageDigest.isEqual), and transient key buffer zeroization.
