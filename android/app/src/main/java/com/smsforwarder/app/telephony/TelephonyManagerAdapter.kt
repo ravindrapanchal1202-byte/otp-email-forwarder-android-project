@@ -3,7 +3,6 @@ package com.smsforwarder.app.telephony
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.telephony.SmsManager
 import com.smsforwarder.app.sms.receiver.SmsDeliveredReceiver
 import com.smsforwarder.app.sms.receiver.SmsSentReceiver
@@ -23,8 +22,8 @@ interface TelephonyAdapter {
 }
 
 /**
- * Production implementation of TelephonyAdapter utilizing Android Telephony APIs.
- * Supports Android 13+ (API 33-35) with SubscriptionManager multi-SIM routing.
+ * Modern Android 13+ (API 33-35) TelephonyAdapter using strictly non-deprecated
+ * context.getSystemService(SmsManager::class.java) and createForSubscriptionId().
  */
 class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
 
@@ -36,35 +35,22 @@ class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
         subscriptionId: Int
     ): TelephonyAdapter.SendResult {
         return try {
-            val baseSmsManager = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                context.getSystemService(SmsManager::class.java)
-            } else {
-                @Suppress("DEPRECATION")
-                SmsManager.getDefault()
-            }
+            val baseSmsManager = context.getSystemService(SmsManager::class.java)
+                ?: return TelephonyAdapter.SendResult.Failed("SmsManager service unavailable on device")
 
-            if (baseSmsManager == null) {
-                return TelephonyAdapter.SendResult.Failed("SmsManager service unavailable on device")
-            }
-
-            val smsManager = if (subscriptionId >= 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val smsManager = if (subscriptionId >= 0) {
                 baseSmsManager.createForSubscriptionId(subscriptionId)
-            } else if (subscriptionId >= 0) {
-                @Suppress("DEPRECATION")
-                SmsManager.getSmsManagerForSubscriptionId(subscriptionId)
             } else {
                 baseSmsManager
             }
 
-            // Divide message into GSM 7-bit (160 chars) or UCS-2 (70 chars) parts
             val parts = smsManager.divideMessage(messageText)
             if (parts.isNullOrEmpty()) {
                 return TelephonyAdapter.SendResult.Failed("Message body divided into zero parts")
             }
 
-            val sentIntents = ArrayList<PendingIntent>()
-            val deliveryIntents = ArrayList<PendingIntent>()
-
+            val sentIntents = ArrayList<PendingIntent>(parts.size)
+            val deliveryIntents = ArrayList<PendingIntent>(parts.size)
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
             for (i in parts.indices) {
@@ -86,7 +72,6 @@ class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
                 deliveryIntents.add(PendingIntent.getBroadcast(context, reqCode + 50000, deliveryIntent, flags))
             }
 
-            // Dispatch multipart text message through telephony framework
             smsManager.sendMultipartTextMessage(
                 destination,
                 null,
@@ -97,7 +82,7 @@ class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
 
             TelephonyAdapter.SendResult.Submitted(parts.size)
         } catch (e: SecurityException) {
-            TelephonyAdapter.SendResult.Failed("SEND_SMS permission revoked or unauthorized", e)
+            TelephonyAdapter.SendResult.Failed("SMS permission revoked or unauthorized", e)
         } catch (e: Exception) {
             TelephonyAdapter.SendResult.Failed("Telephony error: ${e.message}", e)
         }

@@ -8,7 +8,7 @@ import com.smsforwarder.app.data.model.SimSubscription
 import com.smsforwarder.app.permissions.PermissionManager
 
 /**
- * Helper to query active physical/eSIM subscriptions for Dual-SIM routing.
+ * Queries active physical/eSIM subscriptions using modern typed getSystemService(SubscriptionManager::class.java).
  */
 class SubscriptionHelper(private val context: Context) {
 
@@ -20,8 +20,8 @@ class SubscriptionHelper(private val context: Context) {
             return emptyList()
         }
 
-        val subscriptionManager = context.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE)
-                as? SubscriptionManager ?: return emptyList()
+        val subscriptionManager = context.getSystemService(SubscriptionManager::class.java)
+            ?: return emptyList()
 
         return try {
             val list: List<SubscriptionInfo>? = subscriptionManager.activeSubscriptionInfoList
@@ -39,7 +39,7 @@ class SubscriptionHelper(private val context: Context) {
                     )
                 }
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             emptyList()
         }
     }

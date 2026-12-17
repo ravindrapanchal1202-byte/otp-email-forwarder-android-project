@@ -1,7 +1,5 @@
 package com.smsforwarder.app.security
 
-import java.util.regex.Pattern
-
 data class OtpClassification(
     val isOtpOrFinancial: Boolean,
     val matchedKeywords: List<String>,
@@ -9,8 +7,8 @@ data class OtpClassification(
 )
 
 /**
- * Intelligent regex and heuristic rule classifier for detecting OTP, 2FA,
- * bank debit/credit notifications, and transaction verifications.
+ * Single-pass precompiled Regex classifier for detecting OTP, 2FA,
+ * bank debit/credit notifications, and transaction verifications with minimal allocations.
  */
 object OtpClassifier {
 
@@ -23,27 +21,33 @@ object OtpClassifier {
         "acct ending", "account ending", "upi", "cvv", "wire transfer"
     )
 
-    private val CODE_PATTERN = Pattern.compile("\\b(?:\\d{4,8}|[A-Z0-9]{6,8})\\b", Pattern.CASE_INSENSITIVE)
-    private val URGENCY_PATTERN = Pattern.compile("(valid for|expires in|within \\d+ min|do not share|never share)", Pattern.CASE_INSENSITIVE)
-    private val FINANCIAL_PATTERN = Pattern.compile("(credited|debited|balance|transaction|atm|wire|usd|inr|eur|\\$|\\₹)", Pattern.CASE_INSENSITIVE)
+    // Precompiled single-pass regex replaces 31 sequential String.contains() scans
+    private val KEYWORD_REGEX = Regex(
+        KEYWORDS.joinToString("|") { Regex.escape(it) },
+        RegexOption.IGNORE_CASE
+    )
+    private val CODE_REGEX = Regex("\\b(?:\\d{4,8}|[A-Z0-9]{6,8})\\b", RegexOption.IGNORE_CASE)
+    private val URGENCY_REGEX = Regex("(valid for|expires in|within \\d+ min|do not share|never share)", RegexOption.IGNORE_CASE)
+    private val FINANCIAL_REGEX = Regex("(credited|debited|balance|transaction|atm|wire|usd|inr|eur|\\$|\\₹)", RegexOption.IGNORE_CASE)
 
     fun classify(sender: String, body: String): OtpClassification {
-        val combined = "$sender $body".lowercase()
-        val matched = KEYWORDS.filter { combined.contains(it) }
+        val combined = "$sender $body"
+        val matched = KEYWORD_REGEX.findAll(combined)
+            .map { it.value.lowercase() }
+            .distinct()
+            .toList()
 
-        val codeMatcher = CODE_PATTERN.matcher(body)
-        val extractedCode = if (codeMatcher.find()) codeMatcher.group() else null
+        val extractedCode = CODE_REGEX.find(body)?.value
+        val hasUrgency = URGENCY_REGEX.containsMatchIn(body)
+        val hasFinancial = FINANCIAL_REGEX.containsMatchIn(body)
 
-        val hasUrgency = URGENCY_PATTERN.matcher(body).find()
-        val hasFinancial = FINANCIAL_PATTERN.matcher(body).find()
-
-        val isOtp = (matched.size >= 2) || (matched.isNotEmpty() && extractedCode != null) || (hasUrgency && extractedCode != null)
+        val isOtp = (matched.size >= 2) ||
+            (matched.isNotEmpty() && extractedCode != null) ||
+            (hasUrgency && extractedCode != null)
         val isFinancialAlert = hasFinancial && (matched.isNotEmpty() || extractedCode != null)
 
-        val isOtpOrFinancial = isOtp || isFinancialAlert
-
         return OtpClassification(
-            isOtpOrFinancial = isOtpOrFinancial,
+            isOtpOrFinancial = isOtp || isFinancialAlert,
             matchedKeywords = matched,
             extractedCode = extractedCode
         )

@@ -1,41 +1,34 @@
 package com.smsforwarder.app.forwarding
 
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Standardized SMS forwarding message formatter.
+ * Standardized SMS forwarding message formatter using thread-safe java.time DateTimeFormatter.
  * Strictly preserves Unicode, emojis, multiline text, and verification tokens.
  */
 object MessageFormatter {
 
-    private const val HEADER_TITLE = "Forwarded SMS"
-    private const val HEADER_SENDER = "Original sender:"
-    private const val HEADER_RECEIVED = "Received:"
-    private const val HEADER_MESSAGE = "Message:"
+    private val DATE_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
+            .withZone(ZoneId.systemDefault())
 
     fun format(
         sender: String,
         timestampMillis: Long,
         body: String
     ): String {
-        val dateFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
-        val formattedDate = dateFormat.format(Date(timestampMillis))
+        val formattedDate = DATE_FORMATTER.format(Instant.ofEpochMilli(timestampMillis))
 
-        return buildString {
-            append(HEADER_TITLE)
-            append("\n")
-            append(HEADER_SENDER)
-            append(" ")
+        return buildString(body.length + 96) {
+            append("Forwarded SMS\n")
+            append("Original sender: ")
             append(sender.trim())
-            append("\n")
-            append(HEADER_RECEIVED)
-            append(" ")
+            append("\nReceived: ")
             append(formattedDate)
-            append("\n")
-            append(HEADER_MESSAGE)
-            append("\n")
+            append("\nMessage:\n")
             append(body)
         }
     }

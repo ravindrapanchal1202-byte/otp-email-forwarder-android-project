@@ -1,10 +1,10 @@
 package com.smsforwarder.app.security
 
-import android.util.Base64
 import com.smsforwarder.app.data.model.ForwardingConfig
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.SecretKey
@@ -27,15 +27,13 @@ data class DecryptedSmsResult(
 )
 
 /**
- * Android Native AES-256-GCM Cryptographic Engine (SEC-SMS-V2).
+ * High-performance Android Native AES-256-GCM Cryptographic Engine (SEC-SMS-V2).
  *
- * Security Guarantees:
- * - Strictly enforces 256-bit (32-byte / 64-hex-char) AES keys (no silent downgrade to AES-128).
- * - Fresh 96-bit CSPRNG IV per message via SecureRandom.
- * - Authenticated Additional Data (AAD) binds envelope version, static recipient email, and SIM binding tag
- *   so an attacker cannot tamper with headers, strip SIM binding, or replay across recipients.
- * - Keyed HMAC-SHA256 SIM binding prevents offline brute-force recovery of SIM ICCID from intercepted emails.
- * - Constant-time tag comparison (MessageDigest.isEqual) and zeroization of transient key byte buffers.
+ * Optimizations & Modern APIs:
+ * - Uses standard java.util.Base64 (API 26+, minSdk 33) — fast and JVM unit-test compatible.
+ * - Reuses a single thread-safe SecureRandom instance instead of instantiating per encryption.
+ * - Enforces 256-bit AES keys, keyed HMAC-SHA256 SIM binding, full AAD authentication,
+ *   constant-time verification (MessageDigest.isEqual), and transient key buffer zeroization.
  */
 object AndroidCryptoEngine {
 
@@ -45,6 +43,11 @@ object AndroidCryptoEngine {
     private const val IV_LENGTH_BYTES = 12
     private const val REQUIRED_KEY_BYTES = 32
     const val ENVELOPE_PREFIX_V2 = "SEC-SMS-V2"
+
+    private val secureRandom = SecureRandom()
+    private val base64Encoder = Base64.getEncoder()
+    private val base64Decoder = Base64.getDecoder()
+    private val hexArray = "0123456789abcdef".toCharArray()
 
     fun encrypt(
         plaintext: String,
@@ -65,7 +68,7 @@ object AndroidCryptoEngine {
             val secretKey: SecretKey = SecretKeySpec(keyBytes, "AES")
 
             val iv = ByteArray(IV_LENGTH_BYTES)
-            SecureRandom().nextBytes(iv)
+            secureRandom.nextBytes(iv)
 
             val simTag: String? = if (!targetSimIdentifier.isNullOrBlank()) {
                 computeKeyedSimTag(targetSimIdentifier, keyBytes)
@@ -76,18 +79,18 @@ object AndroidCryptoEngine {
             val aadString = buildAad(boundRecipientEmail, simTag)
 
             val cipher = Cipher.getInstance(ALGORITHM)
-            val gcmSpec = GCMParameterSpec(TAG_LENGTH_BITS, iv)
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey, gcmSpec)
+            cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(TAG_LENGTH_BITS, iv))
             cipher.updateAAD(aadString.toByteArray(StandardCharsets.UTF_8))
 
             val cipherWithTag = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
-            val cipherLength = cipherWithTag.size - (TAG_LENGTH_BITS / 8)
+            val tagBytesCount = TAG_LENGTH_BITS / 8
+            val cipherLength = cipherWithTag.size - tagBytesCount
             val ciphertextOnly = cipherWithTag.copyOfRange(0, cipherLength)
             val authTag = cipherWithTag.copyOfRange(cipherLength, cipherWithTag.size)
 
-            val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
-            val cipherB64 = Base64.encodeToString(ciphertextOnly, Base64.NO_WRAP)
-            val tagB64 = Base64.encodeToString(authTag, Base64.NO_WRAP)
+            val ivB64 = base64Encoder.encodeToString(iv)
+            val cipherB64 = base64Encoder.encodeToString(ciphertextOnly)
+            val tagB64 = base64Encoder.encodeToString(authTag)
 
             val envelope = if (simTag != null) {
                 "$ENVELOPE_PREFIX_V2:$ivB64:$cipherB64:$tagB64:$simTag"
@@ -143,7 +146,6 @@ object AndroidCryptoEngine {
 
         val keyBytes = hexToBytes(keyHex)
         return try {
-            // Constant-time keyed HMAC-SHA256 SIM verification gate (never leaks expected tag)
             if (expectedSimTag != null) {
                 if (currentDeviceSimIdentifier.isNullOrBlank()) {
                     return DecryptedSmsResult(
@@ -165,9 +167,9 @@ object AndroidCryptoEngine {
             }
 
             val secretKey: SecretKey = SecretKeySpec(keyBytes, "AES")
-            val iv = Base64.decode(ivB64, Base64.NO_WRAP)
-            val cipherOnly = Base64.decode(cipherB64, Base64.NO_WRAP)
-            val authTag = Base64.decode(tagB64, Base64.NO_WRAP)
+            val iv = base64Decoder.decode(ivB64)
+            val cipherOnly = base64Decoder.decode(cipherB64)
+            val authTag = base64Decoder.decode(tagB64)
 
             if (iv.size != IV_LENGTH_BYTES || authTag.size != (TAG_LENGTH_BITS / 8)) {
                 return DecryptedSmsResult(
@@ -181,8 +183,7 @@ object AndroidCryptoEngine {
             System.arraycopy(authTag, 0, cipherWithTag, cipherOnly.size, authTag.size)
 
             val cipher = Cipher.getInstance(ALGORITHM)
-            val gcmSpec = GCMParameterSpec(TAG_LENGTH_BITS, iv)
-            cipher.init(Cipher.DECRYPT_MODE, secretKey, gcmSpec)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(TAG_LENGTH_BITS, iv))
             cipher.updateAAD(buildAad(boundRecipientEmail, expectedSimTag).toByteArray(StandardCharsets.UTF_8))
 
             val decryptedBytes = cipher.doFinal(cipherWithTag)
@@ -201,16 +202,12 @@ object AndroidCryptoEngine {
         }
     }
 
-    /**
-     * Domain-separated HMAC-SHA256 keyed with the 256-bit secret key so SIM ICCIDs
-     * cannot be offline brute-forced from an intercepted email envelope.
-     */
     private fun computeKeyedSimTag(simDetails: String, keyBytes: ByteArray): String {
         val mac = Mac.getInstance(HMAC_ALGORITHM)
         mac.init(SecretKeySpec(keyBytes, HMAC_ALGORITHM))
         val input = "SIM-BIND-V2:${simDetails.trim().lowercase()}"
         val digest = mac.doFinal(input.toByteArray(StandardCharsets.UTF_8))
-        return bytesToHex(digest).substring(0, 32) // 128-bit keyed tag
+        return bytesToHex(digest, limitBytes = 16) // 32-hex char (128-bit) keyed tag
     }
 
     private fun buildAad(recipientEmail: String, simTag: String?): String {
@@ -221,7 +218,7 @@ object AndroidCryptoEngine {
 
     fun generateRandomKeyHex(): String {
         val bytes = ByteArray(REQUIRED_KEY_BYTES)
-        SecureRandom().nextBytes(bytes)
+        secureRandom.nextBytes(bytes)
         return bytesToHex(bytes)
     }
 
@@ -235,10 +232,10 @@ object AndroidCryptoEngine {
         return result
     }
 
-    private fun bytesToHex(bytes: ByteArray): String {
-        val hexChars = CharArray(bytes.size * 2)
-        val hexArray = "0123456789abcdef".toCharArray()
-        for (i in bytes.indices) {
+    fun bytesToHex(bytes: ByteArray, limitBytes: Int = bytes.size): String {
+        val count = minOf(bytes.size, limitBytes)
+        val hexChars = CharArray(count * 2)
+        for (i in 0 until count) {
             val v = bytes[i].toInt() and 0xFF
             hexChars[i * 2] = hexArray[v ushr 4]
             hexChars[i * 2 + 1] = hexArray[v and 0x0F]

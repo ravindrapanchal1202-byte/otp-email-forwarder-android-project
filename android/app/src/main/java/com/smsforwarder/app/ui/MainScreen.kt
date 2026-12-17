@@ -22,9 +22,14 @@ import com.smsforwarder.app.data.model.ForwardingConfig
 import com.smsforwarder.app.data.model.ForwardingState
 import com.smsforwarder.app.data.model.SmtpEmailConfig
 import com.smsforwarder.app.ui.theme.*
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val SHORT_TIME_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("HH:mm:ss", Locale.getDefault())
+        .withZone(ZoneId.systemDefault())
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -248,16 +253,19 @@ private fun StatusCard(uiState: MainUiState) {
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text(text = "Last Event", fontSize = 11.sp, color = Slate400)
-                    val lastEventStr = if (uiState.config.lastReceivedTimestamp > 0L) {
-                        SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                            .format(Date(uiState.config.lastReceivedTimestamp))
-                    } else "None"
+                    val lastEventStr = remember(uiState.config.lastReceivedTimestamp) {
+                        if (uiState.config.lastReceivedTimestamp > 0L) {
+                            SHORT_TIME_FORMATTER.format(Instant.ofEpochMilli(uiState.config.lastReceivedTimestamp))
+                        } else {
+                            "None"
+                        }
+                    }
                     Text(text = lastEventStr, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
-            Divider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
             Spacer(modifier = Modifier.height(8.dp))
 
             Text(text = "Last Forwarding Status", fontSize = 11.sp, color = Slate400)
@@ -518,7 +526,7 @@ private fun DiagnosticsBottomSheet(
                         .height(300.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(events) { event ->
+                    items(events, key = { it.id }) { event ->
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()

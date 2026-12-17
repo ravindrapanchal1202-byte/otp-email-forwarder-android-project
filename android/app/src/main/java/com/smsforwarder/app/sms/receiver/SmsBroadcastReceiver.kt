@@ -10,15 +10,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Manifest-declared event-driven SMS broadcast receiver.
- * Uses goAsync() and Dispatchers.IO to classify OTP messages and dispatch TLS SMTP email
- * without keeping an always-running foreground service alive.
+ * Reuses a shared SupervisorJob IO scope and enforces an 8.5s timeout inside goAsync()
+ * to ensure ANR-free completion well within Android's 10s broadcast limit.
  */
 class SmsBroadcastReceiver : BroadcastReceiver() {
-
-    private val receiverScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null || intent.action != Telephony.Sms.Intents.SMS_RECEIVED_ACTION) {
@@ -26,16 +25,18 @@ class SmsBroadcastReceiver : BroadcastReceiver() {
         }
 
         val pendingResult = goAsync()
+        val appContext = context.applicationContext
 
-        receiverScope.launch {
+        sharedScope.launch {
             try {
-                val parsedMessage = SmsMessageParser.parse(intent)
-                if (parsedMessage != null) {
-                    val engine = ForwardingEngine.getInstance(context)
-                    engine.processIncomingSms(parsedMessage)
+                withTimeoutOrNull(BROADCAST_TIMEOUT_MS) {
+                    val parsedMessage = SmsMessageParser.parse(intent)
+                    if (parsedMessage != null) {
+                        ForwardingEngine.getInstance(appContext).processIncomingSms(parsedMessage)
+                    }
                 }
             } catch (_: Exception) {
-                // Fail-safe: prevent any unhandled exception from crashing the system process
+                // Fail-safe: prevent unhandled exceptions from affecting system broadcast dispatch
             } finally {
                 try {
                     pendingResult.finish()
@@ -43,5 +44,10 @@ class SmsBroadcastReceiver : BroadcastReceiver() {
                 }
             }
         }
+    }
+
+    companion object {
+        private const val BROADCAST_TIMEOUT_MS = 8_500L
+        private val sharedScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     }
 }
