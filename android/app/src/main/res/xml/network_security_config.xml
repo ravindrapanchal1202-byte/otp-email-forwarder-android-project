@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+    <!-- Strictly prohibit cleartext network traffic and trust only system CAs.
+         Blocks user-installed MITM proxy certificates from intercepting SMTP TLS connections. -->
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />

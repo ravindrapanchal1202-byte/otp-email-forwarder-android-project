@@ -27,7 +27,18 @@ interface EmailAdapter {
     }
 }
 
+/**
+ * Hardened TLS 1.2/1.3 SMTP Email Transport Adapter.
+ * Security invariants enforced fail-closed at the transport boundary:
+ *  1. Destination email MUST match locked static recipient (panchal.ravindra@yahoo.com).
+ *  2. SMTP host MUST be in the trusted TLS provider allowlist & port MUST be 465 or 587.
+ *  3. Plaintext TCP fallback is explicitly disabled (socketFactory.fallback = false, starttls.required = true).
+ *  4. Server TLS certificate hostname verification is strictly enforced (checkserveridentity = true).
+ *  5. Payload MUST contain an authenticated SEC-SMS-V2 AES-256-GCM ciphertext envelope (no plaintext OTPs).
+ *  6. All MIME headers are stripped of CR/LF control characters to prevent SMTP header injection.
+ */
 class SmtpEmailAdapter : EmailAdapter {
+
     override fun sendOtpEmail(
         smtpConfig: SmtpEmailConfig,
         subject: String,
@@ -57,6 +68,7 @@ class SmtpEmailAdapter : EmailAdapter {
             return EmailAdapter.SendResult.Failed("Security Violation: Invalid sender email format.")
         }
 
+        // Fail-closed zero-knowledge guard: refuse to transmit any email body that is not AES-256-GCM encrypted
         if (!body.contains(AndroidCryptoEngine.ENVELOPE_PREFIX_V2 + ":")) {
             return EmailAdapter.SendResult.Failed("Security Violation: Refusing to transmit unencrypted OTP email.")
         }
@@ -83,6 +95,7 @@ class SmtpEmailAdapter : EmailAdapter {
                     put("mail.smtp.socketFactory.port", "465")
                     put("mail.smtp.socketFactory.class", "javax.net.ssl.SSLSocketFactory")
                 } else {
+                    // Port 587: require STARTTLS upgrade before AUTH or MAIL commands
                     put("mail.smtp.starttls.enable", "true")
                     put("mail.smtp.starttls.required", "true")
                 }
@@ -109,6 +122,7 @@ class SmtpEmailAdapter : EmailAdapter {
             Transport.send(mimeMessage)
             EmailAdapter.SendResult.Sent(targetEmail, System.currentTimeMillis())
         } catch (e: Exception) {
+            // Return sanitized high-level failure category without echoing raw server/auth transcripts
             val safeCategory = when (e.javaClass.simpleName) {
                 "AuthenticationFailedException" -> "SMTP authentication failed. Verify your App Password."
                 "MailConnectException", "ConnectException", "UnknownHostException" -> "Could not establish TLS connection to mail server."

@@ -39,7 +39,9 @@
             </intent-filter>
         </activity>
 
-        <!-- Manifest-declared BroadcastReceiver guarded by BROADCAST_SMS -->
+        <!-- Manifest-declared BroadcastReceiver for incoming SMS Events.
+             Guarded with android:permission="android.permission.BROADCAST_SMS"
+             so that ONLY the Android OS telephony system can deliver broadcasts. -->
         <receiver
             android:name=".sms.receiver.SmsBroadcastReceiver"
             android:exported="true"
@@ -50,4 +52,5 @@
         </receiver>
 
     </application>
+
 </manifest>
