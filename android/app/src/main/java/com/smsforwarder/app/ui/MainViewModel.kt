@@ -11,6 +11,7 @@ import com.smsforwarder.app.data.repository.DiagnosticRepository
 import com.smsforwarder.app.data.repository.PreferencesRepository
 import com.smsforwarder.app.forwarding.ForwardingEngine
 import com.smsforwarder.app.permissions.PermissionManager
+import com.smsforwarder.app.security.AndroidCryptoEngine
 import com.smsforwarder.app.sms.parser.ParsedSmsMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,9 +30,12 @@ data class MainUiState(
     val hasTelephonyHardware: Boolean = true,
     val isOtpPolicyDialogOpen: Boolean = false,
     val isSmtpDialogOpen: Boolean = false,
+    val isVaultDialogOpen: Boolean = false,
     val isDiagnosticsOpen: Boolean = false,
     val isTestRunning: Boolean = false,
-    val testOutcomeMessage: String? = null
+    val testOutcomeMessage: String? = null,
+    val decryptOutput: String? = null,
+    val decryptError: String? = null
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -42,15 +46,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val permissionManager = PermissionManager(context)
     private val engine = ForwardingEngine.getInstance(context)
 
-    private val _dialogState = MutableStateFlow(
-        DialogStateHolder(
-            isOtpPolicyOpen = false,
-            isSmtpOpen = false,
-            isDiagOpen = false,
-            isTestRunning = false,
-            testOutcome = null
-        )
-    )
+    private val _dialogState = MutableStateFlow(DialogStateHolder())
 
     val uiState: StateFlow<MainUiState> = combine(
         engine.engineState,
@@ -66,9 +62,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             hasTelephonyHardware = permissionManager.hasTelephonyHardware(),
             isOtpPolicyDialogOpen = dialogs.isOtpPolicyOpen,
             isSmtpDialogOpen = dialogs.isSmtpOpen,
+            isVaultDialogOpen = dialogs.isVaultOpen,
             isDiagnosticsOpen = dialogs.isDiagOpen,
             isTestRunning = dialogs.isTestRunning,
-            testOutcomeMessage = dialogs.testOutcome
+            testOutcomeMessage = dialogs.testOutcome,
+            decryptOutput = dialogs.decryptOutput,
+            decryptError = dialogs.decryptError
         )
     }.stateIn(
         scope = viewModelScope,
@@ -95,20 +94,88 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveSmtpConfig(smtp: SmtpEmailConfig) {
-        val saved = prefsRepo.saveSmtpConfig(smtp)
+        val cleaned = smtp.copy(
+            smtpHost = smtp.smtpHost.trim().lowercase(),
+            senderEmail = ForwardingConfig.sanitizeHeaderValue(smtp.senderEmail),
+            appPassword = smtp.appPassword.trim()
+        )
+        val saved = prefsRepo.saveSmtpConfig(cleaned)
         if (saved) {
             prefsRepo.updateForwardingOutcome(
-                status = "Encrypted SMTP settings saved (${smtp.smtpHost.trim().lowercase()}:${smtp.smtpPort})",
+                status = "Encrypted SMTP settings saved (${cleaned.smtpHost}:${cleaned.smtpPort})",
                 errorMessage = null
             )
             closeSmtpDialog()
         } else {
             prefsRepo.updateForwardingOutcome(
                 status = "SMTP Settings Rejected",
-                errorMessage = "Use a trusted TLS SMTP host (e.g. smtp.mail.yahoo.com or smtp.gmail.com) on port 465 or 587."
+                errorMessage = "Use a trusted TLS SMTP host (Yahoo, Gmail, Outlook, Fastmail, Zoho, iCloud) on port 465 or 587."
             )
         }
         engine.refreshState()
+    }
+
+    fun wipeSmtpSecret() {
+        prefsRepo.clearSecrets()
+        closeSmtpDialog()
+        engine.refreshState()
+        diagRepo.log(
+            type = DiagnosticEvent.EventType.STATE_CHANGED,
+            summary = "Stored SMTP App Password wiped and forwarding paused."
+        )
+    }
+
+    fun openVaultDialog() {
+        _dialogState.value = _dialogState.value.copy(
+            isVaultOpen = true,
+            decryptOutput = null,
+            decryptError = null
+        )
+    }
+
+    fun closeVaultDialog() {
+        _dialogState.value = _dialogState.value.copy(
+            isVaultOpen = false,
+            decryptOutput = null,
+            decryptError = null
+        )
+    }
+
+    fun saveVaultSettings(keyHex: String, verifySim: Boolean, simId: String) {
+        val saved = prefsRepo.setEncryptionSettings(keyHex, verifySim, simId)
+        if (saved) {
+            diagRepo.log(
+                type = DiagnosticEvent.EventType.STATE_CHANGED,
+                summary = "AES-256-GCM Vault key & SIM binding settings saved."
+            )
+            engine.refreshState()
+        }
+    }
+
+    fun rotateVaultKey(): String {
+        val newKey = AndroidCryptoEngine.generateRandomKeyHex()
+        val current = prefsRepo.getConfig()
+        prefsRepo.setEncryptionSettings(newKey, current.verifyReceiverSim, current.trustedSimIdentifier)
+        diagRepo.log(
+            type = DiagnosticEvent.EventType.STATE_CHANGED,
+            summary = "Rotated 256-bit AES Vault key."
+        )
+        engine.refreshState()
+        return newKey
+    }
+
+    fun decryptEmailPackage(envelope: String, keyHex: String, simIdentifier: String) {
+        val result = AndroidCryptoEngine.decrypt(
+            encryptedPayload = envelope,
+            keyHex = keyHex,
+            currentDeviceSimIdentifier = simIdentifier.ifBlank { null },
+            boundRecipientEmail = ForwardingConfig.STATIC_DESTINATION_EMAIL
+        )
+        _dialogState.value = if (result.success) {
+            _dialogState.value.copy(decryptOutput = result.plaintext, decryptError = null)
+        } else {
+            _dialogState.value.copy(decryptOutput = null, decryptError = result.errorMessage)
+        }
     }
 
     fun openOtpPolicyDialog() {
@@ -159,7 +226,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _dialogState.value = _dialogState.value.copy(
                 isTestRunning = false,
                 testOutcome = if (handled) {
-                    "Test OTP emailed to ${ForwardingConfig.STATIC_DESTINATION_EMAIL}."
+                    "Encrypted test OTP emailed to ${ForwardingConfig.STATIC_DESTINATION_EMAIL}."
                 } else {
                     "Test OTP blocked or failed. Check SMTP config & Diagnostics."
                 }
@@ -168,10 +235,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private data class DialogStateHolder(
-        val isOtpPolicyOpen: Boolean,
-        val isSmtpOpen: Boolean,
-        val isDiagOpen: Boolean,
-        val isTestRunning: Boolean,
-        val testOutcome: String?
+        val isOtpPolicyOpen: Boolean = false,
+        val isSmtpOpen: Boolean = false,
+        val isVaultOpen: Boolean = false,
+        val isDiagOpen: Boolean = false,
+        val isTestRunning: Boolean = false,
+        val testOutcome: String? = null,
+        val decryptOutput: String? = null,
+        val decryptError: String? = null
     )
 }

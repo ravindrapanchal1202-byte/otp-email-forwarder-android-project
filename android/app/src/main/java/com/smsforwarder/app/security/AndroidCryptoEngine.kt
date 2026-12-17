@@ -48,6 +48,8 @@ object AndroidCryptoEngine {
     private val base64Encoder = Base64.getEncoder()
     private val base64Decoder = Base64.getDecoder()
     private val hexArray = "0123456789abcdef".toCharArray()
+    private val ENVELOPE_EXTRACT_REGEX =
+        Regex("""SEC-SMS-V2:[A-Za-z0-9+/=]+:[A-Za-z0-9+/=]*:[A-Za-z0-9+/=]+(?::[0-9a-fA-F]{32})?""")
 
     fun encrypt(
         plaintext: String,
@@ -124,14 +126,15 @@ object AndroidCryptoEngine {
         }
 
         val trimmed = encryptedPayload.trim()
-        if (!trimmed.startsWith("$ENVELOPE_PREFIX_V2:")) {
+        val envelopeToken = ENVELOPE_EXTRACT_REGEX.find(trimmed)?.value ?: trimmed
+        if (!envelopeToken.startsWith("$ENVELOPE_PREFIX_V2:")) {
             return DecryptedSmsResult(
                 success = false,
                 errorMessage = "Unsupported or malformed encrypted envelope (expected $ENVELOPE_PREFIX_V2)."
             )
         }
 
-        val parts = trimmed.split(":")
+        val parts = envelopeToken.split(":")
         if (parts.size != 4 && parts.size != 5) {
             return DecryptedSmsResult(
                 success = false,

@@ -5,7 +5,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -14,7 +17,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smsforwarder.app.data.model.DiagnosticEvent
@@ -69,6 +74,7 @@ fun MainScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
             StatusCard(uiState = uiState)
@@ -94,7 +100,7 @@ fun MainScreen(
                                 color = WarningAmber
                             )
                             Text(
-                                "RECEIVE_SMS and INTERNET permissions are required to forward OTPs via email.",
+                                "RECEIVE_SMS and INTERNET permissions are required to forward encrypted OTPs via email.",
                                 fontSize = 12.sp
                             )
                         }
@@ -141,6 +147,7 @@ fun MainScreen(
                 },
                 onStop = { viewModel.stopForwarding() },
                 onConfigureSmtp = { viewModel.openSmtpDialog() },
+                onOpenVault = { viewModel.openVaultDialog() },
                 onTest = { viewModel.runTestOtpSimulation() },
                 onViewDiagnostics = { viewModel.openDiagnostics() }
             )
@@ -151,7 +158,24 @@ fun MainScreen(
         SmtpConfigDialog(
             currentConfig = uiState.config.smtpConfig,
             onDismiss = { viewModel.closeSmtpDialog() },
-            onConfirm = { viewModel.saveSmtpConfig(it) }
+            onConfirm = { viewModel.saveSmtpConfig(it) },
+            onWipeSecret = { viewModel.wipeSmtpSecret() }
+        )
+    }
+
+    if (uiState.isVaultDialogOpen) {
+        VaultAndDecryptorDialog(
+            config = uiState.config,
+            decryptOutput = uiState.decryptOutput,
+            decryptError = uiState.decryptError,
+            onDismiss = { viewModel.closeVaultDialog() },
+            onSaveSettings = { key, verifySim, simId ->
+                viewModel.saveVaultSettings(key, verifySim, simId)
+            },
+            onRotateKey = { viewModel.rotateVaultKey() },
+            onDecrypt = { envelope, key, simId ->
+                viewModel.decryptEmailPackage(envelope, key, simId)
+            }
         )
     }
 
@@ -195,7 +219,7 @@ private fun StatusCard(uiState: MainUiState) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "OTP EMAIL FORWARDING",
+                    text = "ZERO-KNOWLEDGE OTP EMAIL",
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = Slate400
@@ -240,7 +264,7 @@ private fun StatusCard(uiState: MainUiState) {
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Column {
-                    Text(text = "SMTP Transport", fontSize = 11.sp, color = Slate400)
+                    Text(text = "TLS SMTP Transport", fontSize = 11.sp, color = Slate400)
                     Text(
                         text = if (uiState.config.smtpConfig.isConfigured) {
                             "${uiState.config.smtpConfig.smtpHost}:${uiState.config.smtpConfig.smtpPort}"
@@ -284,6 +308,7 @@ private fun ControlsSection(
     onEnable: () -> Unit,
     onStop: () -> Unit,
     onConfigureSmtp: () -> Unit,
+    onOpenVault: () -> Unit,
     onTest: () -> Unit,
     onViewDiagnostics: () -> Unit
 ) {
@@ -328,6 +353,16 @@ private fun ControlsSection(
             Text("Configure Email SMTP & App Password")
         }
 
+        OutlinedButton(
+            onClick = onOpenVault,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(8.dp)
+        ) {
+            Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("AES-256 Vault Key & OTP Decryptor")
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -369,12 +404,13 @@ private fun ControlsSection(
 private fun SmtpConfigDialog(
     currentConfig: SmtpEmailConfig,
     onDismiss: () -> Unit,
-    onConfirm: (SmtpEmailConfig) -> Unit
+    onConfirm: (SmtpEmailConfig) -> Unit,
+    onWipeSecret: () -> Unit
 ) {
-    var host by remember { mutableStateOf(currentConfig.smtpHost) }
-    var port by remember { mutableStateOf(currentConfig.smtpPort.toString()) }
-    var sender by remember { mutableStateOf(currentConfig.senderEmail) }
-    var appPassword by remember { mutableStateOf(currentConfig.appPassword) }
+    var host by remember(currentConfig) { mutableStateOf(currentConfig.smtpHost) }
+    var port by remember(currentConfig) { mutableStateOf(currentConfig.smtpPort.toString()) }
+    var sender by remember(currentConfig) { mutableStateOf(currentConfig.senderEmail) }
+    var appPassword by remember(currentConfig) { mutableStateOf(currentConfig.appPassword) }
 
     val parsedPort = port.toIntOrNull() ?: -1
     val isHostValid = ForwardingConfig.isTrustedSmtpHost(host)
@@ -386,25 +422,50 @@ private fun SmtpConfigDialog(
         onDismissRequest = onDismiss,
         title = { Text("SMTP Email Configuration") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    "All OTP SMS messages are encrypted (AES-256-GCM) and sent to locked destination:\n${ForwardingConfig.STATIC_DESTINATION_EMAIL}\n\nUse a trusted TLS provider (Yahoo, Gmail, Outlook, Fastmail, Zoho, iCloud) on port 465 or 587:",
+                    "All OTP SMS are encrypted (AES-256-GCM) and sent to locked destination:\n${ForwardingConfig.STATIC_DESTINATION_EMAIL}",
                     fontSize = 12.sp
                 )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = host.equals("smtp.mail.yahoo.com", ignoreCase = true),
+                        onClick = { host = "smtp.mail.yahoo.com"; port = "465" },
+                        label = { Text("Yahoo", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = host.equals("smtp.gmail.com", ignoreCase = true),
+                        onClick = { host = "smtp.gmail.com"; port = "587" },
+                        label = { Text("Gmail", fontSize = 11.sp) }
+                    )
+                    FilterChip(
+                        selected = host.equals("smtp.office365.com", ignoreCase = true),
+                        onClick = { host = "smtp.office365.com"; port = "587" },
+                        label = { Text("Outlook", fontSize = 11.sp) }
+                    )
+                }
                 OutlinedTextField(
                     value = host,
                     onValueChange = { host = it },
-                    label = { Text("Trusted SMTP Host (e.g. smtp.mail.yahoo.com)") },
+                    label = { Text("Trusted SMTP Host") },
                     isError = !isHostValid,
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        autoCorrectEnabled = false
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = port,
                     onValueChange = { port = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("TLS Port (465 SSL or 587 STARTTLS only)") },
+                    label = { Text("TLS Port (465 SSL or 587 STARTTLS)") },
                     isError = !isPortValid,
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -413,6 +474,10 @@ private fun SmtpConfigDialog(
                     label = { Text("Sender Email Account") },
                     isError = !isSenderValid,
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Email,
+                        autoCorrectEnabled = false
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -421,14 +486,26 @@ private fun SmtpConfigDialog(
                     label = { Text("SMTP App Password") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (!isHostValid || !isPortValid) {
                     Text(
-                        text = "Only allowlisted TLS providers on port 465 or 587 are permitted to protect your App Password.",
+                        text = "Only allowlisted TLS providers (Yahoo, Gmail, Outlook, Fastmail, Zoho, iCloud, Proton) on port 465 or 587 are allowed.",
                         fontSize = 11.sp,
                         color = ErrorRed
                     )
+                }
+                if (currentConfig.appPassword.isNotBlank()) {
+                    TextButton(
+                        onClick = onWipeSecret,
+                        colors = ButtonDefaults.textButtonColors(contentColor = ErrorRed)
+                    ) {
+                        Text("Wipe Saved App Password", fontSize = 12.sp)
+                    }
                 }
             }
         },
@@ -442,17 +519,152 @@ private fun SmtpConfigDialog(
                             smtpPort = parsedPort,
                             useSsl = parsedPort == 465,
                             senderEmail = sender.trim(),
-                            appPassword = appPassword
+                            appPassword = appPassword.trim()
                         )
                     )
                 }
             ) {
-                Text("Save Encrypted")
+                Text("Save Sealed")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun VaultAndDecryptorDialog(
+    config: ForwardingConfig,
+    decryptOutput: String?,
+    decryptError: String?,
+    onDismiss: () -> Unit,
+    onSaveSettings: (keyHex: String, verifySim: Boolean, simId: String) -> Unit,
+    onRotateKey: () -> String,
+    onDecrypt: (envelope: String, keyHex: String, simId: String) -> Unit
+) {
+    var keyHex by remember(config.sharedKeyHex) { mutableStateOf(config.sharedKeyHex) }
+    var showKey by remember { mutableStateOf(false) }
+    var verifySim by remember(config.verifyReceiverSim) { mutableStateOf(config.verifyReceiverSim) }
+    var simId by remember(config.trustedSimIdentifier) { mutableStateOf(config.trustedSimIdentifier) }
+    var envelopeInput by remember { mutableStateOf("") }
+    var vaultStatusNote by remember { mutableStateOf<String?>(null) }
+
+    val isKeyValid = ForwardingConfig.isValidAes256KeyHex(keyHex)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("AES-256 Vault & Decryptor") },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "Your 256-bit key is sealed by Android Keystore. Protected against screenshots via FLAG_SECURE.",
+                    fontSize = 11.sp,
+                    color = Slate400
+                )
+                OutlinedTextField(
+                    value = keyHex,
+                    onValueChange = { keyHex = it.trim(); vaultStatusNote = null },
+                    label = { Text("256-Bit Vault Key (64 Hex Chars)") },
+                    isError = !isKeyValid,
+                    visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false
+                    ),
+                    trailingIcon = {
+                        IconButton(onClick = { showKey = !showKey }) {
+                            Icon(
+                                imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = "Toggle key visibility"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        keyHex = onRotateKey()
+                        vaultStatusNote = "Rotated and sealed new 256-bit key."
+                    }) {
+                        Text("Rotate Key", fontSize = 12.sp)
+                    }
+                    TextButton(
+                        enabled = isKeyValid,
+                        onClick = {
+                            onSaveSettings(keyHex, verifySim, simId)
+                            vaultStatusNote = "Vault key & SIM lock settings sealed."
+                        }
+                    ) {
+                        Text("Save Key & SIM Lock", fontSize = 12.sp)
+                    }
+                }
+                if (vaultStatusNote != null) {
+                    Text(
+                        text = vaultStatusNote ?: "",
+                        fontSize = 11.sp,
+                        color = SuccessGreen
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = verifySim, onCheckedChange = { verifySim = it })
+                    Text("Bind packages with keyed HMAC-SHA256 SIM lock", fontSize = 12.sp)
+                }
+                if (verifySim) {
+                    OutlinedTextField(
+                        value = simId,
+                        onValueChange = { simId = it },
+                        label = { Text("SIM Identifier (Optional Lock)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                HorizontalDivider()
+
+                Text("Decrypt Received Email Package", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                OutlinedTextField(
+                    value = envelopeInput,
+                    onValueChange = { envelopeInput = it },
+                    label = { Text("Paste SEC-SMS-V2:... envelope") },
+                    maxLines = 4,
+                    keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    enabled = isKeyValid && envelopeInput.isNotBlank(),
+                    onClick = { onDecrypt(envelopeInput, keyHex, simId) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Verify & Decrypt OTP")
+                }
+
+                if (decryptOutput != null) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SuccessGreen.copy(alpha = 0.15f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = decryptOutput,
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                } else if (decryptError != null) {
+                    Text(text = decryptError, fontSize = 12.sp, color = ErrorRed)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text("Close")
             }
         }
     )
@@ -472,12 +684,12 @@ private fun OtpEmailConsentDialog(
         text = {
             Column {
                 Text(
-                    "Detected OTP and bank security SMS messages will be forwarded via encrypted TLS email to your static email:\n\n$destinationEmail",
+                    "Detected OTP and bank security SMS messages will be encrypted (AES-256-GCM) and emailed over TLS to:\n\n$destinationEmail",
                     fontWeight = FontWeight.Medium
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    "• Non-OTP personal messages are skipped automatically.\n• AES-256-GCM payload encryption protects OTP codes in transit and at rest.\n• You can stop forwarding at any time.",
+                    "• Non-OTP personal messages are skipped automatically.\n• Zero-metadata email subjects hide your bank name from previews.\n• Plaintext OTP emailing is permanently blocked.",
                     fontSize = 12.sp,
                     color = Slate400
                 )

@@ -68,6 +68,10 @@ class SmtpEmailAdapter : EmailAdapter {
             return EmailAdapter.SendResult.Failed("Security Violation: Invalid sender email format.")
         }
 
+        if (ForwardingConfig.containsControlChars(smtpConfig.appPassword)) {
+            return EmailAdapter.SendResult.Failed("Security Violation: Invalid control characters in SMTP password.")
+        }
+
         // Fail-closed zero-knowledge guard: refuse to transmit any email body that is not AES-256-GCM encrypted
         if (!body.contains(AndroidCryptoEngine.ENVELOPE_PREFIX_V2 + ":")) {
             return EmailAdapter.SendResult.Failed("Security Violation: Refusing to transmit unencrypted OTP email.")
@@ -83,12 +87,13 @@ class SmtpEmailAdapter : EmailAdapter {
                 put("mail.smtp.auth", "true")
                 put("mail.smtp.host", normalizedHost)
                 put("mail.smtp.port", smtpConfig.smtpPort.toString())
-                put("mail.smtp.connectiontimeout", "10000")
-                put("mail.smtp.timeout", "10000")
-                put("mail.smtp.writetimeout", "10000")
+                put("mail.smtp.connectiontimeout", "5500")
+                put("mail.smtp.timeout", "5500")
+                put("mail.smtp.writetimeout", "5500")
                 put("mail.smtp.ssl.protocols", "TLSv1.2 TLSv1.3")
                 put("mail.smtp.ssl.checkserveridentity", "true")
                 put("mail.smtp.socketFactory.fallback", "false")
+                put("mail.smtp.quitwait", "false")
 
                 if (smtpConfig.smtpPort == 465) {
                     put("mail.smtp.ssl.enable", "true")
@@ -109,7 +114,7 @@ class SmtpEmailAdapter : EmailAdapter {
             session.debug = false
 
             val mimeMessage = MimeMessage(session).apply {
-                setFrom(InternetAddress(cleanSender, "Secure OTP Vault"))
+                setFrom(InternetAddress(cleanSender, "Secure OTP Vault", "UTF-8"))
                 setRecipients(Message.RecipientType.TO, InternetAddress.parse(targetEmail, false))
                 setSubject(safeSubject, "UTF-8")
                 setHeader("Auto-Submitted", "auto-generated")
