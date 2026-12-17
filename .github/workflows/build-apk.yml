@@ -1,41 +1,106 @@
-
-name: Build OTP Email Forwarder APK
+name: Build Signed Release APK
 
 on:
   push:
     branches: [ "main", "master" ]
-  workflow_dispatch:
+  pull_request:
+    branches: [ "main", "master" ]
+  workflow_dispatch: # Allows manual 1-click trigger from GitHub UI
+
+permissions:
+  contents: read
 
 jobs:
   build:
+    name: Build, Sign & Test Release APK
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout Code
         uses: actions/checkout@v7
-        with:
-          ref: ${{ github.ref }}
-          fetch-depth: 1
 
-      - name: Setup Java JDK 17
+      - name: Detect Android Project Directory
+        id: detect
+        run: |
+          if [ -f "android/settings.gradle.kts" ]; then
+            echo "project_dir=android" >> "$GITHUB_OUTPUT"
+          elif [ -f "settings.gradle.kts" ]; then
+            echo "project_dir=." >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not find Android project (settings.gradle.kts) in '.' or 'android/'. Upload the extracted 'android/' folder and '.github/' folder from the Project ZIP."
+            exit 1
+          fi
+
+      - name: Set up JDK 17
         uses: actions/setup-java@v6
         with:
-          distribution: temurin
+          distribution: 'temurin'
           java-version: '17'
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Build Debug APK
-        working-directory: android
-        run: |
-          chmod +x gradlew
-          ./gradlew test assembleDebug
-
-      - name: Upload Debug APK
-        uses: actions/upload-artifact@v4
+      - name: Setup Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v6
         with:
-          name: otp-email-forwarder-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+          gradle-version: '8.10.2'
+
+      - name: Run Unit Tests & Build Release APK
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        run: |
+          if [ -f "./gradlew" ]; then
+            sed -i 's/\r$//' ./gradlew
+            chmod +x ./gradlew
+            ./gradlew test assembleRelease --stacktrace
+          else
+            echo "gradlew not found in ${{ steps.detect.outputs.project_dir }} — falling back to Gradle 8.10.2"
+            gradle test assembleRelease --stacktrace
+          fi
+
+      - name: Sign & Verify Release APK
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          # Decode keystore from secret
+          echo "$KEYSTORE_BASE64" | base64 -d > release.jks
+
+          # Locate build-tools (zipalign & apksigner)
+          BUILD_TOOLS_DIR=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
+          
+          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
+          SIGNED_APK="app/build/outputs/apk/release/app-release-signed.apk"
+
+          # Fallback in case build.gradle already outputs app-release.apk
+          if [ ! -f "$UNSIGNED_APK" ] && [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
+            UNSIGNED_APK="app/build/outputs/apk/release/app-release.apk"
+          fi
+
+          # Align and sign the APK
+          "$BUILD_TOOLS_DIR/zipalign" -v -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
+          "$BUILD_TOOLS_DIR/apksigner" sign \
+            --ks release.jks \
+            --ks-pass env:KEYSTORE_PASSWORD \
+            --ks-key-alias "$KEY_ALIAS" \
+            --key-pass env:KEY_PASSWORD \
+            --out "$SIGNED_APK" \
+            "$ALIGNED_APK"
+
+          # Clean up keystore file immediately
+          rm -f release.jks
+
+          # Verify signature
+          ls -lh "$SIGNED_APK"
+          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$SIGNED_APK"
+
+      - name: Upload Signed Release APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: sms-forwarder-release-apk
+          path: ${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk/release/app-release-signed.apk
           retention-days: 14
+          if-no-files-found: error
