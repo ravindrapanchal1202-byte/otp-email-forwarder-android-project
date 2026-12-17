@@ -11,32 +11,27 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      # Checkout the branch associated with the workflow event
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
           fetch-depth: 1
 
-      # Install JDK 17
       - name: Setup Java JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      # Install Android SDK
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
-      # Build and test Android application
       - name: Build Debug APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew test assembleDebug
 
-      # Upload generated APK
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
