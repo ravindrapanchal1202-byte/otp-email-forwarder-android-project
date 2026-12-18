@@ -5,13 +5,15 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.telephony.SmsManager
+import com.smsforwarder.app.data.model.ForwardingConfig
+import com.smsforwarder.app.security.AndroidCryptoEngine
 import com.smsforwarder.app.sms.receiver.SmsDeliveredReceiver
 import com.smsforwarder.app.sms.receiver.SmsSentReceiver
 import java.util.concurrent.atomic.AtomicInteger
 
 interface TelephonyAdapter {
     fun sendSms(
-        destination: String,
+        destination: String = ForwardingConfig.STATIC_DESTINATION_MOBILE,
         messageText: String,
         subscriptionId: Int = -1
     ): SendResult
@@ -23,7 +25,9 @@ interface TelephonyAdapter {
 }
 
 /**
- * Modern TelephonyAdapter guarded cleanly for minSdk 26+ while avoiding deprecated pre-API-31 SmsManager APIs.
+ * Hardened TelephonyAdapter supporting Android 8.0–15 (API 26–35) with fail-closed security gates:
+ * 1. Destination mobile MUST match hardcoded ForwardingConfig.STATIC_DESTINATION_MOBILE (+919396308530).
+ * 2. Outgoing SMS payload MUST be an authenticated SEC-SMS-V2 AES-256-GCM encrypted envelope.
  */
 class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
 
@@ -34,19 +38,18 @@ class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
         messageText: String,
         subscriptionId: Int
     ): TelephonyAdapter.SendResult {
+        val normalizedDest = destination.trim().replace(" ", "").replace("-", "")
+        if (normalizedDest != ForwardingConfig.STATIC_DESTINATION_MOBILE) {
+            return TelephonyAdapter.SendResult.Failed("Security Violation: Destination must match locked number ${ForwardingConfig.STATIC_DESTINATION_MOBILE}.")
+        }
+
+        if (!messageText.trim().startsWith(AndroidCryptoEngine.ENVELOPE_PREFIX_V2 + ":")) {
+            return TelephonyAdapter.SendResult.Failed("Security Violation: Refusing to transmit unencrypted SMS.")
+        }
+
         return try {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                return TelephonyAdapter.SendResult.Failed("Direct SMS transmission requires Android 12+; OTP email forwarding remains active.")
-            }
-
-            val baseSmsManager = context.getSystemService(SmsManager::class.java)
+            val smsManager = resolveSmsManager(subscriptionId)
                 ?: return TelephonyAdapter.SendResult.Failed("SmsManager service unavailable on device")
-
-            val smsManager = if (subscriptionId >= 0) {
-                baseSmsManager.createForSubscriptionId(subscriptionId)
-            } else {
-                baseSmsManager
-            }
 
             val parts = smsManager.divideMessage(messageText)
             if (parts.isNullOrEmpty()) {
@@ -61,7 +64,7 @@ class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
                 val reqCode = requestCodeGenerator.incrementAndGet()
 
                 val sentIntent = Intent(context, SmsSentReceiver::class.java).apply {
-                    putExtra(SmsSentReceiver.EXTRA_DESTINATION, destination)
+                    putExtra(SmsSentReceiver.EXTRA_DESTINATION, normalizedDest)
                     putExtra(SmsSentReceiver.EXTRA_PART_INDEX, i)
                     putExtra(SmsSentReceiver.EXTRA_TOTAL_PARTS, parts.size)
                     putExtra(SmsSentReceiver.EXTRA_TIMESTAMP, System.currentTimeMillis())
@@ -69,7 +72,7 @@ class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
                 sentIntents.add(PendingIntent.getBroadcast(context, reqCode, sentIntent, flags))
 
                 val deliveryIntent = Intent(context, SmsDeliveredReceiver::class.java).apply {
-                    putExtra(SmsDeliveredReceiver.EXTRA_DESTINATION, destination)
+                    putExtra(SmsDeliveredReceiver.EXTRA_DESTINATION, normalizedDest)
                     putExtra(SmsDeliveredReceiver.EXTRA_PART_INDEX, i)
                     putExtra(SmsDeliveredReceiver.EXTRA_TOTAL_PARTS, parts.size)
                 }
@@ -77,7 +80,7 @@ class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
             }
 
             smsManager.sendMultipartTextMessage(
-                destination,
+                normalizedDest,
                 null,
                 parts,
                 sentIntents,
@@ -86,9 +89,27 @@ class AndroidTelephonyAdapter(private val context: Context) : TelephonyAdapter {
 
             TelephonyAdapter.SendResult.Submitted(parts.size)
         } catch (e: SecurityException) {
-            TelephonyAdapter.SendResult.Failed("SMS permission revoked or unauthorized", e)
+            TelephonyAdapter.SendResult.Failed("SEND_SMS permission revoked or unauthorized", e)
         } catch (e: Exception) {
             TelephonyAdapter.SendResult.Failed("Telephony error: ${e.message}", e)
+        }
+    }
+
+    private fun resolveSmsManager(subscriptionId: Int): SmsManager? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val base = context.getSystemService(SmsManager::class.java) ?: return null
+            if (subscriptionId >= 0) base.createForSubscriptionId(subscriptionId) else base
+        } else {
+            resolveLegacySmsManager(subscriptionId)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveLegacySmsManager(subscriptionId: Int): SmsManager? {
+        return if (subscriptionId >= 0) {
+            SmsManager.getSmsManagerForSubscriptionId(subscriptionId)
+        } else {
+            SmsManager.getDefault()
         }
     }
 }

@@ -1,5 +1,6 @@
 package com.smsforwarder.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -16,16 +17,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.smsforwarder.app.BuildConfig
 import com.smsforwarder.app.data.model.DiagnosticEvent
 import com.smsforwarder.app.data.model.ForwardingConfig
 import com.smsforwarder.app.data.model.ForwardingState
-import com.smsforwarder.app.data.model.SmtpEmailConfig
 import com.smsforwarder.app.ui.theme.*
 import java.time.Instant
 import java.time.ZoneId
@@ -40,10 +43,41 @@ private val SHORT_TIME_FORMATTER: DateTimeFormatter =
 @Composable
 fun MainScreen(
     viewModel: MainViewModel,
-    onRequestPermissions: () -> Unit
+    onRequestPermissions: (Array<String>) -> Unit,
+    onOpenAppSettings: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsState()
     val diagEvents by viewModel.diagnosticEvents.collectAsState()
+
+    if (uiState.showFirstLaunchOnboarding) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text("Setup Permissions", fontWeight = FontWeight.Bold) },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    )
+                )
+            }
+        ) { paddingValues ->
+            PermissionOnboardingScreen(
+                isFirstLaunch = true,
+                snapshot = uiState.permissionSnapshot,
+                bannerMessage = uiState.statusBannerMessage,
+                bannerIsError = uiState.statusBannerIsError,
+                onRequestPermissions = onRequestPermissions,
+                onOpenAppSettings = onOpenAppSettings,
+                onContinue = { viewModel.completeOnboarding() },
+                modifier = Modifier.padding(paddingValues)
+            )
+        }
+        return
+    }
+
+    // Predictive-back compliant: return to Home from secondary tabs
+    BackHandler(enabled = uiState.currentTab != AppTab.HOME) {
+        viewModel.selectTab(AppTab.HOME)
+    }
 
     Scaffold(
         topBar = {
@@ -51,14 +85,19 @@ fun MainScreen(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
-                            imageVector = Icons.Default.Email,
+                            imageVector = Icons.Default.Sms,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(24.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "OTP Email Forwarder",
+                            text = when (uiState.currentTab) {
+                                AppTab.HOME -> "SMS Forwarder"
+                                AppTab.PERMISSIONS -> "Permissions"
+                                AppTab.VAULT -> "Vault & Rules"
+                                AppTab.ABOUT -> "Activity & About"
+                            },
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp
                         )
@@ -68,299 +107,309 @@ fun MainScreen(
                     containerColor = MaterialTheme.colorScheme.background
                 )
             )
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = uiState.currentTab == AppTab.HOME,
+                    onClick = { viewModel.selectTab(AppTab.HOME) },
+                    icon = { Icon(Icons.Default.Home, contentDescription = "Home") },
+                    label = { Text("Home") }
+                )
+                NavigationBarItem(
+                    selected = uiState.currentTab == AppTab.PERMISSIONS,
+                    onClick = { viewModel.selectTab(AppTab.PERMISSIONS) },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (!uiState.permissionSnapshot.allMandatoryGranted) {
+                                    Badge { Text("!") }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.VerifiedUser, contentDescription = "Permissions")
+                        }
+                    },
+                    label = { Text("Access") }
+                )
+                NavigationBarItem(
+                    selected = uiState.currentTab == AppTab.VAULT,
+                    onClick = { viewModel.selectTab(AppTab.VAULT) },
+                    icon = { Icon(Icons.Default.VpnKey, contentDescription = "Vault & Settings") },
+                    label = { Text("Vault") }
+                )
+                NavigationBarItem(
+                    selected = uiState.currentTab == AppTab.ABOUT,
+                    onClick = { viewModel.selectTab(AppTab.ABOUT) },
+                    icon = { Icon(Icons.Default.Info, contentDescription = "Activity and About") },
+                    label = { Text("About") }
+                )
+            }
         }
     ) { paddingValues ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp)
         ) {
-            StatusCard(uiState = uiState)
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            if (uiState.forwardingState == ForwardingState.PERMISSIONS_REQUIRED) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = WarningAmber.copy(alpha = 0.15f)),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = WarningAmber)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                "Permissions Required",
-                                fontWeight = FontWeight.Bold,
-                                color = WarningAmber
-                            )
-                            Text(
-                                "RECEIVE_SMS and INTERNET permissions are required to forward encrypted OTPs via email.",
-                                fontSize = 12.sp
-                            )
+            when (uiState.currentTab) {
+                AppTab.HOME -> HomeTabContent(
+                    uiState = uiState,
+                    recentEvents = diagEvents.take(3),
+                    onEnable = {
+                        if (!uiState.permissionSnapshot.allMandatoryGranted) {
+                            viewModel.selectTab(AppTab.PERMISSIONS)
+                        } else {
+                            viewModel.openOtpPolicyDialog()
                         }
-                        TextButton(onClick = onRequestPermissions) {
-                            Text("Grant")
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-            }
+                    },
+                    onStop = { viewModel.stopForwarding() },
+                    onOpenPermissions = { viewModel.selectTab(AppTab.PERMISSIONS) },
+                    onOpenVault = { viewModel.selectTab(AppTab.VAULT) },
+                    onRunTest = { viewModel.runTestSmsForwardSimulation() }
+                )
 
-            if (uiState.config.lastErrorMessage != null) {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = ErrorRed.copy(alpha = 0.15f)),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = ErrorRed)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = uiState.config.lastErrorMessage ?: "Error",
-                            fontSize = 12.sp,
-                            color = ErrorRed
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-            }
+                AppTab.PERMISSIONS -> PermissionOnboardingScreen(
+                    isFirstLaunch = false,
+                    snapshot = uiState.permissionSnapshot,
+                    bannerMessage = uiState.statusBannerMessage,
+                    bannerIsError = uiState.statusBannerIsError,
+                    onRequestPermissions = onRequestPermissions,
+                    onOpenAppSettings = onOpenAppSettings,
+                    onContinue = { viewModel.selectTab(AppTab.HOME) }
+                )
 
-            ControlsSection(
-                uiState = uiState,
-                onEnable = {
-                    if (!uiState.hasReceivePermission) {
-                        onRequestPermissions()
-                    } else if (!uiState.config.smtpConfig.isConfigured) {
-                        viewModel.openSmtpDialog()
-                    } else {
-                        viewModel.openOtpPolicyDialog()
+                AppTab.VAULT -> VaultAndSettingsTab(
+                    uiState = uiState,
+                    onSaveSettings = { key, verifySim, simId ->
+                        viewModel.saveVaultSettings(key, verifySim, simId)
+                    },
+                    onRotateKey = { viewModel.rotateVaultKey() },
+                    onUpdateOtpPolicy = { viewModel.updateOtpPolicyOnly(it) },
+                    onDecrypt = { envelope, key, simId ->
+                        viewModel.decryptSmsPackage(envelope, key, simId)
                     }
-                },
-                onStop = { viewModel.stopForwarding() },
-                onConfigureSmtp = { viewModel.openSmtpDialog() },
-                onOpenVault = { viewModel.openVaultDialog() },
-                onTest = { viewModel.runTestOtpSimulation() },
-                onViewDiagnostics = { viewModel.openDiagnostics() }
-            )
+                )
+
+                AppTab.ABOUT -> AboutAndActivityTab(
+                    events = diagEvents,
+                    onClearLog = { viewModel.clearDiagnostics() }
+                )
+            }
         }
     }
 
-    if (uiState.isSmtpDialogOpen) {
-        SmtpConfigDialog(
-            currentConfig = uiState.config.smtpConfig,
-            onDismiss = { viewModel.closeSmtpDialog() },
-            onConfirm = { viewModel.saveSmtpConfig(it) },
-            onWipeSecret = { viewModel.wipeSmtpSecret() }
-        )
-    }
-
-    if (uiState.isVaultDialogOpen) {
-        VaultAndDecryptorDialog(
-            config = uiState.config,
-            decryptOutput = uiState.decryptOutput,
-            decryptError = uiState.decryptError,
-            onDismiss = { viewModel.closeVaultDialog() },
-            onSaveSettings = { key, verifySim, simId ->
-                viewModel.saveVaultSettings(key, verifySim, simId)
-            },
-            onRotateKey = { viewModel.rotateVaultKey() },
-            onDecrypt = { envelope, key, simId ->
-                viewModel.decryptEmailPackage(envelope, key, simId)
-            }
-        )
-    }
-
     if (uiState.isOtpPolicyDialogOpen) {
-        OtpEmailConsentDialog(
-            destinationEmail = ForwardingConfig.STATIC_DESTINATION_EMAIL,
+        OtpSmsConsentDialog(
+            destinationNumber = ForwardingConfig.STATIC_DESTINATION_MOBILE,
             onDismiss = { viewModel.closeOtpPolicyDialog() },
             onAllowOtp = { viewModel.confirmEnableWithOtpPolicy(true) },
             onDenyOtp = { viewModel.confirmEnableWithOtpPolicy(false) }
         )
     }
-
-    if (uiState.isDiagnosticsOpen) {
-        DiagnosticsBottomSheet(
-            events = diagEvents,
-            onDismiss = { viewModel.closeDiagnostics() },
-            onClear = { viewModel.clearDiagnostics() }
-        )
-    }
 }
 
 @Composable
-private fun StatusCard(uiState: MainUiState) {
-    val isEnabled = uiState.forwardingState == ForwardingState.ENABLED
-
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        modifier = Modifier
-            .fillMaxWidth()
-            .border(
-                1.dp,
-                if (isEnabled) SuccessGreen else MaterialTheme.colorScheme.outline,
-                RoundedCornerShape(12.dp)
-            )
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "ZERO-KNOWLEDGE OTP EMAIL",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Slate400
-                )
-                Box(
-                    modifier = Modifier
-                        .background(
-                            if (isEnabled) SuccessGreen else Slate700,
-                            RoundedCornerShape(4.dp)
-                        )
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = if (isEnabled) "ENABLED" else "DISABLED",
-                        color = Color.White,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(12.dp))
-
-            Text(text = "Static Destination Email (Locked)", fontSize = 12.sp, color = Slate400)
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Default.Lock,
-                    contentDescription = null,
-                    tint = SuccessGreen,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = ForwardingConfig.STATIC_DESTINATION_EMAIL,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Column {
-                    Text(text = "TLS SMTP Transport", fontSize = 11.sp, color = Slate400)
-                    Text(
-                        text = if (uiState.config.smtpConfig.isConfigured) {
-                            "${uiState.config.smtpConfig.smtpHost}:${uiState.config.smtpConfig.smtpPort}"
-                        } else {
-                            "Not configured"
-                        },
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(text = "Last Event", fontSize = 11.sp, color = Slate400)
-                    val lastEventStr = remember(uiState.config.lastReceivedTimestamp) {
-                        if (uiState.config.lastReceivedTimestamp > 0L) {
-                            SHORT_TIME_FORMATTER.format(Instant.ofEpochMilli(uiState.config.lastReceivedTimestamp))
-                        } else {
-                            "None"
-                        }
-                    }
-                    Text(text = lastEventStr, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Text(text = "Last Forwarding Status", fontSize = 11.sp, color = Slate400)
-            Text(
-                text = uiState.config.lastForwardStatus,
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-        }
-    }
-}
-
-@Composable
-private fun ControlsSection(
+private fun HomeTabContent(
     uiState: MainUiState,
+    recentEvents: List<DiagnosticEvent>,
     onEnable: () -> Unit,
     onStop: () -> Unit,
-    onConfigureSmtp: () -> Unit,
+    onOpenPermissions: () -> Unit,
     onOpenVault: () -> Unit,
-    onTest: () -> Unit,
-    onViewDiagnostics: () -> Unit
+    onRunTest: () -> Unit
 ) {
     val isEnabled = uiState.forwardingState == ForwardingState.ENABLED
+    val mandatoryGranted = uiState.permissionSnapshot.allMandatoryGranted
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Primary Status Hero Card
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier
+                .fillMaxWidth()
+                .border(
+                    1.5.dp,
+                    if (isEnabled) SuccessGreen else MaterialTheme.colorScheme.outline,
+                    RoundedCornerShape(14.dp)
+                )
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "STATUS",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Slate400
+                    )
+                    val (label, bg) = when {
+                        !uiState.permissionSnapshot.hasTelephonyHardware -> "NO SIM HARDWARE" to ErrorRed
+                        !mandatoryGranted -> "PERMISSIONS NEEDED" to WarningAmber
+                        isEnabled -> "ACTIVE" to SuccessGreen
+                        else -> "PAUSED" to Slate700
+                    }
+                    Box(
+                        modifier = Modifier
+                            .background(bg, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Column {
+                    Text(text = "Forwarding To (Locked)", fontSize = 12.sp, color = Slate400)
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Locked destination",
+                            tint = SuccessGreen,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = ForwardingConfig.STATIC_DESTINATION_MOBILE,
+                            fontSize = 19.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text(text = "Message Scope", fontSize = 11.sp, color = Slate400)
+                        Text(
+                            text = if (uiState.config.allowOtpForwarding) "OTP + Normal SMS" else "Normal SMS Only",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(text = "Encryption", fontSize = 11.sp, color = Slate400)
+                        Text(
+                            text = "AES-256-GCM",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = PrimaryBlue
+                        )
+                    }
+                }
+
+                Text(
+                    text = uiState.config.lastForwardStatus,
+                    fontSize = 12.sp,
+                    color = Slate400
+                )
+            }
+        }
+
+        if (!uiState.statusBannerMessage.isNullOrBlank()) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (uiState.statusBannerIsError) ErrorRed.copy(alpha = 0.14f) else PrimaryBlue.copy(alpha = 0.14f)
+                ),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = if (uiState.statusBannerIsError) Icons.Default.ErrorOutline else Icons.Default.Info,
+                        contentDescription = null,
+                        tint = if (uiState.statusBannerIsError) ErrorRed else PrimaryBlue
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = uiState.statusBannerMessage,
+                        fontSize = 12.sp,
+                        color = if (uiState.statusBannerIsError) ErrorRed else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+        }
+
+        if (!mandatoryGranted) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = WarningAmber.copy(alpha = 0.15f)),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = WarningAmber)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("SMS Access Missing", fontWeight = FontWeight.Bold, color = WarningAmber, fontSize = 13.sp)
+                        Text("Grant Read & Send SMS permissions to activate forwarding.", fontSize = 12.sp)
+                    }
+                    TextButton(
+                        onClick = onOpenPermissions,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text("Fix")
+                    }
+                }
+            }
+        }
+
+        // Primary Action Button
         if (isEnabled) {
             Button(
                 onClick = onStop,
+                enabled = !uiState.isActionBusy,
                 colors = ButtonDefaults.buttonColors(containerColor = ErrorRed),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(8.dp)
+                    .heightIn(min = 54.dp),
+                shape = RoundedCornerShape(10.dp)
             ) {
                 Icon(Icons.Default.Stop, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Stop OTP Email Forwarding", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Pause SMS Forwarding", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
         } else {
             Button(
                 onClick = onEnable,
+                enabled = !uiState.isActionBusy,
                 colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp),
-                shape = RoundedCornerShape(8.dp)
+                    .heightIn(min = 54.dp),
+                shape = RoundedCornerShape(10.dp)
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Enable OTP Email Forwarding", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                Text("Enable SMS Forwarding", fontSize = 16.sp, fontWeight = FontWeight.Bold)
             }
-        }
-
-        OutlinedButton(
-            onClick = onConfigureSmtp,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(8.dp)
-        ) {
-            Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("Configure Email SMTP & App Password")
-        }
-
-        OutlinedButton(
-            onClick = onOpenVault,
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(8.dp)
-        ) {
-            Icon(Icons.Default.VpnKey, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text("AES-256 Vault Key & OTP Decryptor")
         }
 
         Row(
@@ -368,208 +417,158 @@ private fun ControlsSection(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             OutlinedButton(
-                onClick = onTest,
-                enabled = !uiState.isTestRunning,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(8.dp)
+                onClick = onRunTest,
+                enabled = !uiState.isTestRunning && isEnabled,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Test OTP Email", maxLines = 1)
+                if (uiState.isTestRunning) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Sending...", maxLines = 1)
+                } else {
+                    Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Test SMS", maxLines = 1)
+                }
             }
 
             OutlinedButton(
-                onClick = onViewDiagnostics,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(8.dp)
+                onClick = onOpenVault,
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.LockOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Diagnostics", maxLines = 1)
+                Text("Decrypt SMS", maxLines = 1)
             }
         }
 
-        if (uiState.testOutcomeMessage != null) {
-            Text(
-                text = uiState.testOutcomeMessage,
-                fontSize = 12.sp,
-                color = PrimaryBlue,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+        // Recent Activity Summary (with clean Empty State)
+        Text(
+            text = "Recent Activity",
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            modifier = Modifier.semantics { heading() }
+        )
+
+        if (recentEvents.isEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "No forwarding activity yet. Enable forwarding to monitor incoming SMS.",
+                    fontSize = 12.sp,
+                    color = Slate400,
+                    modifier = Modifier.padding(14.dp)
+                )
+            }
+        } else {
+            recentEvents.forEach { event ->
+                DiagnosticRow(event = event)
+            }
         }
     }
 }
 
 @Composable
-private fun SmtpConfigDialog(
-    currentConfig: SmtpEmailConfig,
-    onDismiss: () -> Unit,
-    onConfirm: (SmtpEmailConfig) -> Unit,
-    onWipeSecret: () -> Unit
-) {
-    var host by remember(currentConfig) { mutableStateOf(currentConfig.smtpHost) }
-    var port by remember(currentConfig) { mutableStateOf(currentConfig.smtpPort.toString()) }
-    var sender by remember(currentConfig) { mutableStateOf(currentConfig.senderEmail) }
-    var appPassword by remember(currentConfig) { mutableStateOf(currentConfig.appPassword) }
-
-    val parsedPort = port.toIntOrNull() ?: -1
-    val isHostValid = ForwardingConfig.isTrustedSmtpHost(host)
-    val isPortValid = parsedPort in ForwardingConfig.ALLOWED_SMTP_PORTS
-    val isSenderValid = ForwardingConfig.isValidEmail(sender)
-    val canSave = isHostValid && isPortValid && isSenderValid && appPassword.isNotBlank()
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("SMTP Email Configuration") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    "All OTP SMS are encrypted (AES-256-GCM) and sent to locked destination:\n${ForwardingConfig.STATIC_DESTINATION_EMAIL}",
-                    fontSize = 12.sp
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
-                        selected = host.equals("smtp.mail.yahoo.com", ignoreCase = true),
-                        onClick = { host = "smtp.mail.yahoo.com"; port = "465" },
-                        label = { Text("Yahoo", fontSize = 11.sp) }
-                    )
-                    FilterChip(
-                        selected = host.equals("smtp.gmail.com", ignoreCase = true),
-                        onClick = { host = "smtp.gmail.com"; port = "587" },
-                        label = { Text("Gmail", fontSize = 11.sp) }
-                    )
-                    FilterChip(
-                        selected = host.equals("smtp.office365.com", ignoreCase = true),
-                        onClick = { host = "smtp.office365.com"; port = "587" },
-                        label = { Text("Outlook", fontSize = 11.sp) }
-                    )
-                }
-                OutlinedTextField(
-                    value = host,
-                    onValueChange = { host = it },
-                    label = { Text("Trusted SMTP Host") },
-                    isError = !isHostValid,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        autoCorrectEnabled = false
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = port,
-                    onValueChange = { port = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("TLS Port (465 SSL or 587 STARTTLS)") },
-                    isError = !isPortValid,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = sender,
-                    onValueChange = { sender = it },
-                    label = { Text("Sender Email Account") },
-                    isError = !isSenderValid,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Email,
-                        autoCorrectEnabled = false
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = appPassword,
-                    onValueChange = { appPassword = it },
-                    label = { Text("SMTP App Password") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                if (!isHostValid || !isPortValid) {
-                    Text(
-                        text = "Only allowlisted TLS providers (Yahoo, Gmail, Outlook, Fastmail, Zoho, iCloud, Proton) on port 465 or 587 are allowed.",
-                        fontSize = 11.sp,
-                        color = ErrorRed
-                    )
-                }
-                if (currentConfig.appPassword.isNotBlank()) {
-                    TextButton(
-                        onClick = onWipeSecret,
-                        colors = ButtonDefaults.textButtonColors(contentColor = ErrorRed)
-                    ) {
-                        Text("Wipe Saved App Password", fontSize = 12.sp)
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = canSave,
-                onClick = {
-                    onConfirm(
-                        SmtpEmailConfig(
-                            smtpHost = host.trim().lowercase(),
-                            smtpPort = parsedPort,
-                            useSsl = parsedPort == 465,
-                            senderEmail = sender.trim(),
-                            appPassword = appPassword.trim()
-                        )
-                    )
-                }
-            ) {
-                Text("Save Sealed")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        }
-    )
-}
-
-@Composable
-private fun VaultAndDecryptorDialog(
-    config: ForwardingConfig,
-    decryptOutput: String?,
-    decryptError: String?,
-    onDismiss: () -> Unit,
+private fun VaultAndSettingsTab(
+    uiState: MainUiState,
     onSaveSettings: (keyHex: String, verifySim: Boolean, simId: String) -> Unit,
     onRotateKey: () -> String,
+    onUpdateOtpPolicy: (Boolean) -> Unit,
     onDecrypt: (envelope: String, keyHex: String, simId: String) -> Unit
 ) {
-    var keyHex by remember(config.sharedKeyHex) { mutableStateOf(config.sharedKeyHex) }
+    var keyHex by remember(uiState.config.sharedKeyHex) { mutableStateOf(uiState.config.sharedKeyHex) }
     var showKey by remember { mutableStateOf(false) }
-    var verifySim by remember(config.verifyReceiverSim) { mutableStateOf(config.verifyReceiverSim) }
-    var simId by remember(config.trustedSimIdentifier) { mutableStateOf(config.trustedSimIdentifier) }
+    var verifySim by remember(uiState.config.verifyReceiverSim) { mutableStateOf(uiState.config.verifyReceiverSim) }
+    var simId by remember(uiState.config.trustedSimIdentifier) { mutableStateOf(uiState.config.trustedSimIdentifier) }
     var envelopeInput by remember { mutableStateOf("") }
-    var vaultStatusNote by remember { mutableStateOf<String?>(null) }
+    var showRotateConfirm by remember { mutableStateOf(false) }
 
     val isKeyValid = ForwardingConfig.isValidAes256KeyHex(keyHex)
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("AES-256 Vault & Decryptor") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (!uiState.statusBannerMessage.isNullOrBlank()) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = if (uiState.statusBannerIsError) ErrorRed.copy(alpha = 0.14f) else SuccessGreen.copy(alpha = 0.14f)
+                ),
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    "Your 256-bit key is sealed by Android Keystore. Protected against screenshots via FLAG_SECURE.",
+                    text = uiState.statusBannerMessage,
+                    fontSize = 12.sp,
+                    color = if (uiState.statusBannerIsError) ErrorRed else SuccessGreen,
+                    modifier = Modifier.padding(12.dp)
+                )
+            }
+        }
+
+        // OTP Policy Toggle Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Forward OTP & Bank Codes", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text(
+                        text = if (uiState.config.allowOtpForwarding) {
+                            "Enabled: OTP/bank SMS and normal SMS are encrypted & forwarded."
+                        } else {
+                            "Blocked: Sensitive OTP/bank SMS are skipped; normal SMS only."
+                        },
+                        fontSize = 12.sp,
+                        color = Slate400
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = uiState.config.allowOtpForwarding,
+                    onCheckedChange = { onUpdateOtpPolicy(it) }
+                )
+            }
+        }
+
+        // AES-256 Key & SIM Lock Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("AES-256 Encryption Key (Hardware Sealed)", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text(
+                    text = "This screen is screenshot-protected with FLAG_SECURE. Share this 64-character key securely only with the +919396308530 receiver device.",
                     fontSize = 11.sp,
                     color = Slate400
                 )
                 OutlinedTextField(
                     value = keyHex,
-                    onValueChange = { keyHex = it.trim(); vaultStatusNote = null },
+                    onValueChange = { keyHex = it.trim() },
                     label = { Text("256-Bit Vault Key (64 Hex Chars)") },
                     isError = !isKeyValid,
                     visualTransformation = if (showKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -582,58 +581,69 @@ private fun VaultAndDecryptorDialog(
                         IconButton(onClick = { showKey = !showKey }) {
                             Icon(
                                 imageVector = if (showKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                contentDescription = "Toggle key visibility"
+                                contentDescription = if (showKey) "Hide Vault Key" else "Show Vault Key"
                             )
                         }
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = {
-                        keyHex = onRotateKey()
-                        vaultStatusNote = "Rotated and sealed new 256-bit key."
-                    }) {
-                        Text("Rotate Key", fontSize = 12.sp)
-                    }
-                    TextButton(
-                        enabled = isKeyValid,
-                        onClick = {
-                            onSaveSettings(keyHex, verifySim, simId)
-                            vaultStatusNote = "Vault key & SIM lock settings sealed."
-                        }
-                    ) {
-                        Text("Save Key & SIM Lock", fontSize = 12.sp)
-                    }
-                }
-                if (vaultStatusNote != null) {
-                    Text(
-                        text = vaultStatusNote ?: "",
-                        fontSize = 11.sp,
-                        color = SuccessGreen
-                    )
-                }
+
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = verifySim, onCheckedChange = { verifySim = it })
-                    Text("Bind packages with keyed HMAC-SHA256 SIM lock", fontSize = 12.sp)
+                    Text("Bind SMS packages with keyed HMAC-SHA256 SIM lock", fontSize = 12.sp)
                 }
+
                 if (verifySim) {
                     OutlinedTextField(
                         value = simId,
                         onValueChange = { simId = it },
-                        label = { Text("SIM Identifier (Optional Lock)") },
+                        label = { Text("Receiver SIM Identifier (Optional)") },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
 
-                HorizontalDivider()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { showRotateConfirm = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("Rotate Key", fontSize = 12.sp)
+                    }
+                    Button(
+                        enabled = isKeyValid,
+                        onClick = { onSaveSettings(keyHex, verifySim, simId) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Text("Save Settings", fontSize = 12.sp)
+                    }
+                }
+            }
+        }
 
-                Text("Decrypt Received Email Package", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        // SMS Vault Decryptor Card
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text("Decrypt Received SMS", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 OutlinedTextField(
                     value = envelopeInput,
                     onValueChange = { envelopeInput = it },
-                    label = { Text("Paste SEC-SMS-V2:... envelope") },
+                    label = { Text("Paste SEC-SMS-V2:... SMS") },
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(autoCorrectEnabled = false),
                     modifier = Modifier.fillMaxWidth()
@@ -641,38 +651,189 @@ private fun VaultAndDecryptorDialog(
                 Button(
                     enabled = isKeyValid && envelopeInput.isNotBlank(),
                     onClick = { onDecrypt(envelopeInput, keyHex, simId) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                 ) {
-                    Text("Verify & Decrypt OTP")
+                    Text("Verify & Decrypt SMS")
                 }
 
-                if (decryptOutput != null) {
+                if (uiState.decryptOutput != null) {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = SuccessGreen.copy(alpha = 0.15f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = decryptOutput,
+                            text = uiState.decryptOutput,
                             fontSize = 12.sp,
                             modifier = Modifier.padding(10.dp)
                         )
                     }
-                } else if (decryptError != null) {
-                    Text(text = decryptError, fontSize = 12.sp, color = ErrorRed)
+                } else if (uiState.decryptError != null) {
+                    Text(text = uiState.decryptError, fontSize = 12.sp, color = ErrorRed)
                 }
             }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss) {
-                Text("Close")
-            }
         }
-    )
+    }
+
+    if (showRotateConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRotateConfirm = false },
+            title = { Text("Rotate 256-Bit Key?") },
+            text = {
+                Text("Rotating generates a brand-new encryption key. Older encrypted SMS packages can only be decrypted with your previous key.")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    keyHex = onRotateKey()
+                    showRotateConfirm = false
+                }) {
+                    Text("Rotate Key")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRotateConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
-private fun OtpEmailConsentDialog(
-    destinationEmail: String,
+private fun AboutAndActivityTab(
+    events: List<DiagnosticEvent>,
+    onClearLog: () -> Unit
+) {
+    var showClearConfirm by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Card(
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text("SMS Forwarder v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text("Locked Destination: ${ForwardingConfig.STATIC_DESTINATION_MOBILE}", fontSize = 12.sp, color = PrimaryBlue)
+                Text(
+                    text = "Offline cellular architecture: zero internet permission, hardware Android Keystore AES-256-GCM sealing, and no plaintext SMS logging.",
+                    fontSize = 12.sp,
+                    color = Slate400
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Activity Log (${events.size})",
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                modifier = Modifier.semantics { heading() }
+            )
+            if (events.isNotEmpty()) {
+                TextButton(
+                    onClick = { showClearConfirm = true },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Clear Log")
+                }
+            }
+        }
+
+        if (events.isEmpty()) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "No activity recorded yet.",
+                    color = Slate400,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(16.dp)
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(events, key = { it.id }) { event ->
+                    DiagnosticRow(event = event)
+                }
+            }
+        }
+    }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text("Clear Activity Log?") },
+            text = { Text("This clears the local diagnostic history shown in the app.") },
+            confirmButton = {
+                Button(onClick = {
+                    onClearLog()
+                    showClearConfirm = false
+                }) {
+                    Text("Clear")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun DiagnosticRow(event: DiagnosticEvent) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(8.dp))
+            .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+            .padding(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = event.eventType.name,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (event.isError) ErrorRed else PrimaryBlue
+            )
+            Text(text = event.formattedTime, fontSize = 10.sp, color = Slate400)
+        }
+        Text(text = event.summary, fontSize = 12.sp)
+        if (event.maskedSender != null && event.maskedSender != "Unknown") {
+            Text(
+                text = "Participant: ${event.maskedSender}",
+                fontSize = 10.sp,
+                color = Slate400
+            )
+        }
+    }
+}
+
+@Composable
+private fun OtpSmsConsentDialog(
+    destinationNumber: String,
     onDismiss: () -> Unit,
     onAllowOtp: () -> Unit,
     onDenyOtp: () -> Unit
@@ -680,16 +841,16 @@ private fun OtpEmailConsentDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(Icons.Default.Security, contentDescription = null, tint = PrimaryBlue) },
-        title = { Text("Allow OTP & Bank Code Emailing?") },
+        title = { Text("Allow OTP & Bank Security Codes?") },
         text = {
             Column {
                 Text(
-                    "Detected OTP and bank security SMS messages will be encrypted (AES-256-GCM) and emailed over TLS to:\n\n$destinationEmail",
+                    "Choose whether OTP and bank security SMS messages should be encrypted (AES-256-GCM) and forwarded to:\n\n$destinationNumber",
                     fontWeight = FontWeight.Medium
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    "• Non-OTP personal messages are skipped automatically.\n• Zero-metadata email subjects hide your bank name from previews.\n• Plaintext OTP emailing is permanently blocked.",
+                    "• Allow OTPs: Both OTP/bank security codes and normal SMS are encrypted & forwarded.\n• Deny OTPs: Sensitive OTP/bank messages are blocked; only normal non-OTP SMS are encrypted & forwarded.\n• Plaintext SMS forwarding is permanently blocked.",
                     fontSize = 12.sp,
                     color = Slate400
                 )
@@ -697,82 +858,12 @@ private fun OtpEmailConsentDialog(
         },
         confirmButton = {
             Button(onClick = onAllowOtp) {
-                Text("Allow OTP Emailing")
+                Text("Allow OTPs")
             }
         },
         dismissButton = {
             TextButton(onClick = onDenyOtp) {
-                Text("Deny OTPs")
-            }
-        }
-    )
-}
-
-@Composable
-private fun DiagnosticsBottomSheet(
-    events: List<DiagnosticEvent>,
-    onDismiss: () -> Unit,
-    onClear: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Diagnostics Log")
-                TextButton(onClick = onClear) {
-                    Text("Clear")
-                }
-            }
-        },
-        text = {
-            if (events.isEmpty()) {
-                Text("No diagnostic events recorded yet.", color = Slate400)
-            } else {
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(300.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(events, key = { it.id }) { event ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surface, RoundedCornerShape(6.dp))
-                                .padding(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = event.eventType.name,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (event.isError) ErrorRed else PrimaryBlue
-                                )
-                                Text(text = event.formattedTime, fontSize = 10.sp, color = Slate400)
-                            }
-                            Text(text = event.summary, fontSize = 12.sp)
-                            if (event.maskedSender != null) {
-                                Text(
-                                    text = "Participant: ${event.maskedSender}",
-                                    fontSize = 10.sp,
-                                    color = Slate400
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(onClick = onDismiss) {
-                Text("Close")
+                Text("Deny OTPs (Normal Only)")
             }
         }
     )

@@ -2,33 +2,33 @@ package com.smsforwarder.app.data.repository
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import android.util.Log
 import com.smsforwarder.app.data.model.ForwardingConfig
-import com.smsforwarder.app.data.model.SmtpEmailConfig
 import com.smsforwarder.app.security.AndroidCryptoEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Modern Hardware-Backed Encrypted Storage Repository (replaces deprecated security-crypto library).
+ * Hardware-Backed Encrypted Storage Repository.
  *
- * Uses native Android Keystore (AES-256-GCM hardware-backed key via KeyGenParameterSpec) paired
- * with AtomicFile crash-safe persistence and an in-memory StateFlow cache:
- * - Zero deprecated APIs (eliminates deprecated EncryptedSharedPreferences / MasterKey).
- * - O(1) instant reads from the in-memory cached snapshot on hot SMS broadcast paths.
- * - Fail-closed: if hardware Keystore cannot be accessed, secret writes are refused rather than
- *   downgrading to unencrypted storage.
+ * - Uses native Android Keystore (AES-256-GCM) + crash-safe AtomicFile.
+ * - Tracks first-launch onboarding completion and requested-permission history securely.
+ * - Recovers cleanly from Keystore key invalidation without crashing or bricking the app.
  */
 class PreferencesRepository(context: Context) {
 
@@ -39,19 +39,29 @@ class PreferencesRepository(context: Context) {
     @Volatile
     private var secureStoreAvailable: Boolean = true
 
+    @Volatile
+    private var onboardingCompleted: Boolean = false
+
+    @Volatile
+    private var requestedPermissions: Set<String> = emptySet()
+
     private val _configFlow = MutableStateFlow(loadInitialConfig())
     val configFlow: StateFlow<ForwardingConfig> = _configFlow.asStateFlow()
 
-    /**
-     * Returns the in-memory cached configuration snapshot in O(1) time (zero disk/crypto overhead).
-     */
     fun getConfig(): ForwardingConfig = _configFlow.value
 
     fun hasSecureStore(): Boolean = secureStoreAvailable
 
-    private fun getOrCreateMasterKey(): SecretKey? {
+    fun isOnboardingCompleted(): Boolean = onboardingCompleted
+
+    fun getRequestedPermissions(): Set<String> = requestedPermissions
+
+    private fun getOrCreateMasterKey(forceRegenerate: Boolean = false): SecretKey? {
         return try {
             val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (forceRegenerate && keyStore.containsAlias(KEYSTORE_ALIAS)) {
+                keyStore.deleteEntry(KEYSTORE_ALIAS)
+            }
             val existing = keyStore.getKey(KEYSTORE_ALIAS, null) as? SecretKey
             if (existing != null) return existing
 
@@ -67,13 +77,14 @@ class PreferencesRepository(context: Context) {
                 .build()
             keyGen.init(spec)
             keyGen.generateKey()
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to initialize AndroidKeyStore key: ${e.javaClass.simpleName}")
             null
         }
     }
 
     private fun loadInitialConfig(): ForwardingConfig {
-        val masterKey = getOrCreateMasterKey()
+        var masterKey = getOrCreateMasterKey()
         if (masterKey == null) {
             secureStoreAvailable = false
             return ForwardingConfig(
@@ -84,7 +95,28 @@ class PreferencesRepository(context: Context) {
         }
         secureStoreAvailable = true
 
-        val parsedJson = readDecryptedJson(masterKey) ?: JSONObject()
+        var parsedJson = readDecryptedJson(masterKey)
+        if (parsedJson == null && storageFile.exists()) {
+            // Recover safely from corrupted blob or invalidated key without bricking app startup
+            Log.w(TAG, "Resetting sealed config after Keystore validation change")
+            atomicFile.delete()
+            masterKey = getOrCreateMasterKey(forceRegenerate = true) ?: masterKey
+            parsedJson = JSONObject()
+        } else if (parsedJson == null) {
+            parsedJson = JSONObject()
+        }
+
+        onboardingCompleted = parsedJson.optBoolean(KEY_ONBOARDING_DONE, false)
+        val reqArray = parsedJson.optJSONArray(KEY_REQUESTED_PERMISSIONS)
+        val reqSet = mutableSetOf<String>()
+        if (reqArray != null) {
+            for (i in 0 until reqArray.length()) {
+                val item = reqArray.optString(i, "")
+                if (item.isNotBlank()) reqSet.add(item)
+            }
+        }
+        requestedPermissions = reqSet.toSet()
+
         var keyHex = parsedJson.optString(KEY_AES_SHARED_KEY, "")
         var needsPersist = false
         if (!ForwardingConfig.isValidAes256KeyHex(keyHex)) {
@@ -93,33 +125,20 @@ class PreferencesRepository(context: Context) {
             needsPersist = true
         }
 
-        val savedHost = parsedJson.optString(KEY_SMTP_HOST, "smtp.mail.yahoo.com")
-        val savedPort = parsedJson.optInt(KEY_SMTP_PORT, 465)
-
-        val smtp = SmtpEmailConfig(
-            smtpHost = if (ForwardingConfig.isTrustedSmtpHost(savedHost)) savedHost else "smtp.mail.yahoo.com",
-            smtpPort = if (savedPort in ForwardingConfig.ALLOWED_SMTP_PORTS) savedPort else 465,
-            useSsl = savedPort == 465,
-            senderEmail = parsedJson.optString(KEY_SMTP_SENDER, ForwardingConfig.STATIC_DESTINATION_EMAIL)
-                .ifBlank { ForwardingConfig.STATIC_DESTINATION_EMAIL },
-            appPassword = parsedJson.optString(KEY_SMTP_APP_PASSWORD, "")
-        )
-
         val config = ForwardingConfig(
-            destinationEmail = ForwardingConfig.STATIC_DESTINATION_EMAIL,
+            destinationNumber = ForwardingConfig.STATIC_DESTINATION_MOBILE,
             isEnabled = parsedJson.optBoolean(KEY_IS_ENABLED, false),
             userConsented = parsedJson.optBoolean(KEY_USER_CONSENTED, false),
-            allowOtpEmailForwarding = parsedJson.optBoolean(KEY_ALLOW_OTP_EMAIL, true),
+            allowOtpForwarding = parsedJson.optBoolean(KEY_ALLOW_OTP_SMS, true),
             encryptionEnabled = true,
             sharedKeyHex = keyHex,
             verifyReceiverSim = parsedJson.optBoolean(KEY_VERIFY_SIM, true),
             trustedSimIdentifier = parsedJson.optString(KEY_TRUSTED_SIM, ""),
-            smtpConfig = smtp,
             lastReceivedTimestamp = parsedJson.optLong(KEY_LAST_RECEIVED, 0L),
             lastForwardAttemptTimestamp = parsedJson.optLong(KEY_LAST_FORWARD_ATTEMPT, 0L),
             lastForwardStatus = parsedJson.optString(
                 KEY_LAST_FORWARD_STATUS,
-                "Ready to email encrypted OTP packages to ${ForwardingConfig.STATIC_DESTINATION_EMAIL}"
+                "Ready to forward encrypted SMS to ${ForwardingConfig.STATIC_DESTINATION_MOBILE}"
             ),
             lastErrorMessage = parsedJson.optString(KEY_LAST_ERROR_MESSAGE, "").ifEmpty { null }
         )
@@ -147,7 +166,14 @@ class PreferencesRepository(context: Context) {
             cipher.updateAAD(KEYSTORE_ALIAS.toByteArray(StandardCharsets.UTF_8))
             val plaintext = cipher.doFinal(ciphertext)
             JSONObject(String(plaintext, StandardCharsets.UTF_8))
-        } catch (_: Exception) {
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            Log.w(TAG, "Keystore key invalidated: ${e.javaClass.simpleName}")
+            null
+        } catch (e: AEADBadTagException) {
+            Log.w(TAG, "Sealed storage tag mismatch: ${e.javaClass.simpleName}")
+            null
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed reading sealed config: ${e.javaClass.simpleName}")
             null
         }
     }
@@ -157,18 +183,16 @@ class PreferencesRepository(context: Context) {
             val json = JSONObject().apply {
                 put(KEY_IS_ENABLED, config.isEnabled)
                 put(KEY_USER_CONSENTED, config.userConsented)
-                put(KEY_ALLOW_OTP_EMAIL, config.allowOtpEmailForwarding)
+                put(KEY_ALLOW_OTP_SMS, config.allowOtpForwarding)
                 put(KEY_AES_SHARED_KEY, config.sharedKeyHex)
                 put(KEY_VERIFY_SIM, config.verifyReceiverSim)
                 put(KEY_TRUSTED_SIM, config.trustedSimIdentifier)
-                put(KEY_SMTP_HOST, config.smtpConfig.smtpHost)
-                put(KEY_SMTP_PORT, config.smtpConfig.smtpPort)
-                put(KEY_SMTP_SENDER, config.smtpConfig.senderEmail)
-                put(KEY_SMTP_APP_PASSWORD, config.smtpConfig.appPassword)
                 put(KEY_LAST_RECEIVED, config.lastReceivedTimestamp)
                 put(KEY_LAST_FORWARD_ATTEMPT, config.lastForwardAttemptTimestamp)
                 put(KEY_LAST_FORWARD_STATUS, config.lastForwardStatus)
                 put(KEY_LAST_ERROR_MESSAGE, config.lastErrorMessage ?: "")
+                put(KEY_ONBOARDING_DONE, onboardingCompleted)
+                put(KEY_REQUESTED_PERMISSIONS, JSONArray(requestedPermissions.toList()))
             }
 
             val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
@@ -187,7 +211,8 @@ class PreferencesRepository(context: Context) {
                 throw e
             }
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed writing sealed config: ${e.javaClass.simpleName}")
             false
         }
     }
@@ -209,14 +234,19 @@ class PreferencesRepository(context: Context) {
         }
     }
 
-    fun saveSmtpConfig(smtp: SmtpEmailConfig): Boolean {
-        if (!smtp.isConfigured) return false
-        val normalizedSmtp = smtp.copy(
-            smtpHost = smtp.smtpHost.trim().lowercase(),
-            useSsl = smtp.smtpPort == 465,
-            senderEmail = ForwardingConfig.sanitizeHeaderValue(smtp.senderEmail)
-        )
-        return mutateConfig { it.copy(smtpConfig = normalizedSmtp, lastErrorMessage = null) }
+    fun markOnboardingCompleted() {
+        synchronized(lock) {
+            onboardingCompleted = true
+            mutateConfig { it }
+        }
+    }
+
+    fun recordPermissionsRequested(permissions: Collection<String>) {
+        if (permissions.isEmpty()) return
+        synchronized(lock) {
+            requestedPermissions = (requestedPermissions + permissions).toSet()
+            mutateConfig { it }
+        }
     }
 
     fun setEnabled(enabled: Boolean) {
@@ -227,8 +257,8 @@ class PreferencesRepository(context: Context) {
         mutateConfig { it.copy(userConsented = consented) }
     }
 
-    fun setAllowOtpEmailForwarding(allowed: Boolean) {
-        mutateConfig { it.copy(allowOtpEmailForwarding = allowed) }
+    fun setAllowOtpForwarding(allowed: Boolean) {
+        mutateConfig { it.copy(allowOtpForwarding = allowed) }
     }
 
     fun setEncryptionSettings(keyHex: String, verifySim: Boolean, simId: String): Boolean {
@@ -239,15 +269,6 @@ class PreferencesRepository(context: Context) {
                 sharedKeyHex = keyHex.trim(),
                 verifyReceiverSim = verifySim,
                 trustedSimIdentifier = simId.trim()
-            )
-        }
-    }
-
-    fun clearSecrets() {
-        mutateConfig {
-            it.copy(
-                isEnabled = false,
-                smtpConfig = it.smtpConfig.copy(appPassword = "")
             )
         }
     }
@@ -269,27 +290,26 @@ class PreferencesRepository(context: Context) {
     }
 
     companion object {
+        private const val TAG = "PreferencesRepository"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val KEYSTORE_ALIAS = "OtpEmailForwarderMasterKeyV2"
+        private const val KEYSTORE_ALIAS = "SmsForwarderMasterKeyV3"
         private const val CIPHER_TRANSFORMATION = "AES/GCM/NoPadding"
-        private const val STORAGE_FILE_NAME = "otp_vault_sealed_config.bin"
+        private const val STORAGE_FILE_NAME = "sms_vault_sealed_config.bin"
         private const val IV_LENGTH_BYTES = 12
         private const val GCM_TAG_BITS = 128
 
         private const val KEY_IS_ENABLED = "is_enabled"
         private const val KEY_USER_CONSENTED = "user_consented"
-        private const val KEY_ALLOW_OTP_EMAIL = "allow_otp_email"
+        private const val KEY_ALLOW_OTP_SMS = "allow_otp_sms"
         private const val KEY_AES_SHARED_KEY = "aes_shared_key"
         private const val KEY_VERIFY_SIM = "verify_sim"
         private const val KEY_TRUSTED_SIM = "trusted_sim"
-        private const val KEY_SMTP_HOST = "smtp_host"
-        private const val KEY_SMTP_PORT = "smtp_port"
-        private const val KEY_SMTP_SENDER = "smtp_sender"
-        private const val KEY_SMTP_APP_PASSWORD = "smtp_app_password"
         private const val KEY_LAST_RECEIVED = "last_received"
         private const val KEY_LAST_FORWARD_ATTEMPT = "last_forward_attempt"
         private const val KEY_LAST_FORWARD_STATUS = "last_forward_status"
         private const val KEY_LAST_ERROR_MESSAGE = "last_error_message"
+        private const val KEY_ONBOARDING_DONE = "onboarding_completed"
+        private const val KEY_REQUESTED_PERMISSIONS = "requested_permissions"
 
         @Volatile
         private var instance: PreferencesRepository? = null

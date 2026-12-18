@@ -1,6 +1,5 @@
 package com.smsforwarder.app
 
-import android.Manifest
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -8,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import com.smsforwarder.app.permissions.PermissionManager
 import com.smsforwarder.app.ui.MainScreen
 import com.smsforwarder.app.ui.MainViewModel
 import com.smsforwarder.app.ui.theme.SmsForwarderTheme
@@ -16,13 +17,14 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
 
-    private val permissionLauncher = registerForActivityResult(
+    private val multiplePermissionsLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { _ ->
-        viewModel.refreshStatus()
+    ) { results ->
+        viewModel.onPermissionsResult(this, results)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        installSplashScreen()
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
@@ -32,11 +34,18 @@ class MainActivity : ComponentActivity() {
             WindowManager.LayoutParams.FLAG_SECURE
         )
 
+        viewModel.refreshPermissions(this)
+
         setContent {
             SmsForwarderTheme {
                 MainScreen(
                     viewModel = viewModel,
-                    onRequestPermissions = { requestRequiredPermissions() }
+                    onRequestPermissions = { permissions ->
+                        requestRuntimePermissions(permissions)
+                    },
+                    onOpenAppSettings = {
+                        PermissionManager.openAppSettings(this)
+                    }
                 )
             }
         }
@@ -44,15 +53,17 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Re-evaluate all permissions whenever the user returns from Android App Settings
+        viewModel.refreshPermissions(this)
         viewModel.refreshStatus()
     }
 
-    private fun requestRequiredPermissions() {
-        permissionLauncher.launch(
-            arrayOf(
-                Manifest.permission.RECEIVE_SMS,
-                Manifest.permission.READ_PHONE_STATE
-            )
-        )
+    private fun requestRuntimePermissions(permissions: Array<String>) {
+        if (permissions.isEmpty()) {
+            viewModel.refreshPermissions(this)
+            return
+        }
+        viewModel.recordPermissionsRequested(permissions.toList())
+        multiplePermissionsLauncher.launch(permissions)
     }
 }

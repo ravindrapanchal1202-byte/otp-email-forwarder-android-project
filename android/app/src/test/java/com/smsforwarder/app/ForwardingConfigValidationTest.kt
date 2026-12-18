@@ -1,7 +1,7 @@
 package com.smsforwarder.app
 
 import com.smsforwarder.app.data.model.ForwardingConfig
-import com.smsforwarder.app.data.model.SmtpEmailConfig
+import com.smsforwarder.app.security.AndroidCryptoEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -12,74 +12,58 @@ class ForwardingConfigValidationTest {
     private val validTestKey = "a1b2c3d4e5f60718293a4b5c6d7e8f90112233445566778899aabbccddeeff00"
 
     @Test
-    fun testStaticDestinationEmailIsLocked() {
+    fun testStaticDestinationMobileIsHardcoded() {
         val config = ForwardingConfig(sharedKeyHex = validTestKey)
-        assertEquals("panchal.ravindra@yahoo.com", config.destinationEmail)
-        assertTrue(ForwardingConfig.isValidEmail(config.destinationEmail))
+        assertEquals("+919396308530", config.destinationNumber)
+        assertEquals("+919396308530", ForwardingConfig.STATIC_DESTINATION_MOBILE)
+        assertTrue(ForwardingConfig.isValidE164PhoneNumber(config.destinationNumber))
+        assertTrue(config.isForwardingReady)
     }
 
     @Test
-    fun testValidAndInvalidEmailAddresses() {
-        assertTrue(ForwardingConfig.isValidEmail("panchal.ravindra@yahoo.com"))
-        assertTrue(ForwardingConfig.isValidEmail("alerts.security+otp@gmail.com"))
-        assertFalse(ForwardingConfig.isValidEmail(""))
-        assertFalse(ForwardingConfig.isValidEmail("not-an-email"))
-        assertFalse(ForwardingConfig.isValidEmail("+15551234567"))
-        // Reject CRLF header injection attempts
-        assertFalse(ForwardingConfig.isValidEmail("user@yahoo.com\r\nBcc: attacker@evil.com"))
+    fun testE164ValidationAndLoopDetection() {
+        assertTrue(ForwardingConfig.isValidE164PhoneNumber("+919396308530"))
+        assertFalse(ForwardingConfig.isValidE164PhoneNumber("9396308530"))
+        assertFalse(ForwardingConfig.isValidE164PhoneNumber("not-a-number"))
+
+        assertTrue(ForwardingConfig.isSameMobileNumber("+919396308530"))
+        assertTrue(ForwardingConfig.isSameMobileNumber("9396308530"))
+        assertFalse(ForwardingConfig.isSameMobileNumber("+919876543210"))
     }
 
     @Test
-    fun testTrustedSmtpHostAndPortEnforcement() {
-        assertTrue(ForwardingConfig.isTrustedSmtpHost("smtp.mail.yahoo.com"))
-        assertTrue(ForwardingConfig.isTrustedSmtpHost("smtp.gmail.com"))
-        // Block rogue hosts, loopback, and private network addresses
-        assertFalse(ForwardingConfig.isTrustedSmtpHost("evil-smtp.attacker.com"))
-        assertFalse(ForwardingConfig.isTrustedSmtpHost("127.0.0.1"))
-        assertFalse(ForwardingConfig.isTrustedSmtpHost("localhost"))
-        assertFalse(ForwardingConfig.isTrustedSmtpHost("192.168.1.1"))
-
-        val insecurePortConfig = SmtpEmailConfig(
-            smtpHost = "smtp.mail.yahoo.com",
-            smtpPort = 25,
-            useSsl = false,
-            senderEmail = "panchal.ravindra@yahoo.com",
-            appPassword = "sample-app-password-token"
+    fun testAes256EncryptionRoundTripBoundToStaticNumber() {
+        val simLock = "SIM_SLOT_1_TEST"
+        val encrypted = AndroidCryptoEngine.encrypt(
+            plaintext = "Your OTP code is 492817",
+            keyHex = validTestKey,
+            targetSimIdentifier = simLock
         )
-        assertFalse(insecurePortConfig.isConfigured)
+        assertTrue(encrypted.formattedSmsPayload.startsWith("SEC-SMS-V2:"))
+
+        val decrypted = AndroidCryptoEngine.decrypt(
+            encryptedPayload = encrypted.formattedSmsPayload,
+            keyHex = validTestKey,
+            currentDeviceSimIdentifier = simLock
+        )
+        assertTrue(decrypted.success)
+        assertTrue(decrypted.simVerified)
+        assertEquals("Your OTP code is 492817", decrypted.plaintext)
+
+        val wrongDest = AndroidCryptoEngine.decrypt(
+            encryptedPayload = encrypted.formattedSmsPayload,
+            keyHex = validTestKey,
+            currentDeviceSimIdentifier = simLock,
+            boundDestinationNumber = "+15551234567"
+        )
+        assertFalse(wrongDest.success)
     }
 
     @Test
-    fun testAes256KeyValidationAndEmailReadiness() {
+    fun testAes256KeyValidation() {
         assertFalse(ForwardingConfig.isValidAes256KeyHex(""))
         assertFalse(ForwardingConfig.isValidAes256KeyHex("shortkey"))
         assertFalse(ForwardingConfig.isValidAes256KeyHex("0".repeat(64)))
         assertTrue(ForwardingConfig.isValidAes256KeyHex(validTestKey))
-
-        val unconfigured = ForwardingConfig(
-            sharedKeyHex = validTestKey,
-            smtpConfig = SmtpEmailConfig(appPassword = "")
-        )
-        assertFalse(unconfigured.isEmailReady)
-
-        val configured = ForwardingConfig(
-            sharedKeyHex = validTestKey,
-            smtpConfig = SmtpEmailConfig(
-                smtpHost = "smtp.mail.yahoo.com",
-                smtpPort = 465,
-                useSsl = true,
-                senderEmail = "panchal.ravindra@yahoo.com",
-                appPassword = "sample-app-password-token"
-            )
-        )
-        assertTrue(configured.isEmailReady)
-    }
-
-    @Test
-    fun testHeaderSanitizationStripsCrlf() {
-        val malicious = "Alert\r\nBcc: attacker@evil.com\nX-Injected: yes"
-        val sanitized = ForwardingConfig.sanitizeHeaderValue(malicious)
-        assertFalse(sanitized.contains("\r"))
-        assertFalse(sanitized.contains("\n"))
     }
 }

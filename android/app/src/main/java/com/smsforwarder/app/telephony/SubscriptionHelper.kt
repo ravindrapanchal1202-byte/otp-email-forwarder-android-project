@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.telephony.SubscriptionInfo
 import android.telephony.SubscriptionManager
+import android.util.Log
 import com.smsforwarder.app.data.model.SimSubscription
 import com.smsforwarder.app.permissions.PermissionManager
 
@@ -39,8 +40,13 @@ class SubscriptionHelper(private val context: Context) {
                     )
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to query active SIM subscriptions: ${e.javaClass.simpleName}")
             emptyList()
         }
+    }
+
+    companion object {
+        private const val TAG = "SubscriptionHelper"
     }
 }

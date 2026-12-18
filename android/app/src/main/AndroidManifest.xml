@@ -2,12 +2,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Essential SMS Reception & Email Network Permissions -->
+    <!-- Essential SMS Reception & Forwarding Permissions (Offline Cellular Transport, Zero Internet Required) -->
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
-    <uses-permission android:name="android.permission.INTERNET" />
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <!-- Optional: Used for receiver SIM verification lock -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+
+    <!-- Optional: SIM status & hardware SIM-lock binding -->
     <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+
+    <!-- Optional (Android 13+ / API 33+): Delivery failure & permission revocation status alerts -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Optional at install time so ROMs without explicit feature flag still install; runtime checks verify SIM/SMS capability -->
     <uses-feature
@@ -19,12 +22,11 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
-        android:networkSecurityConfig="@xml/network_security_config"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@style/Theme.SmsForwarder"
         android:usesCleartextTraffic="false"
         android:enableOnBackInvokedCallback="true"
         tools:targetApi="35">
@@ -33,6 +35,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
+            android:theme="@style/Theme.SmsForwarder.Starting"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -51,6 +54,15 @@
                 <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
+
+        <!-- Internal non-exported receivers for carrier SMS transmission & delivery callbacks -->
+        <receiver
+            android:name=".sms.receiver.SmsSentReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".sms.receiver.SmsDeliveredReceiver"
+            android:exported="false" />
 
     </application>
 

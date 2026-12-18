@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <data-extraction-rules>
     <!-- Prevent cloud backups and device-to-device transfers from extracting
-         EncryptedSharedPreferences, SMTP App Passwords, or AES-256 keys. -->
+         Android Keystore sealed configs or 256-bit AES vault keys. -->
     <cloud-backup disableIfNoEncryptionCapabilities="true">
         <exclude domain="root" path="." />
         <exclude domain="file" path="." />

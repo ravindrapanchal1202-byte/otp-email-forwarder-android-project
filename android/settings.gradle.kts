@@ -1,5 +1,10 @@
 pluginManagement {
     repositories {
+        maven {
+            name = "LocalRepo"
+            url = uri(settingsDir.resolve("local-repo"))
+        }
+        mavenCentral()
         google {
             content {
                 includeGroupByRegex("com\\.android.*")
@@ -7,15 +12,20 @@ pluginManagement {
                 includeGroupByRegex("androidx.*")
             }
         }
-        mavenCentral()
         gradlePluginPortal()
     }
 }
+
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
+        maven {
+            name = "LocalRepo"
+            url = uri(settingsDir.resolve("local-repo"))
+        }
         mavenCentral()
+        google()
+        gradlePluginPortal()
     }
 }
 

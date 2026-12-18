@@ -8,8 +8,7 @@ import java.util.UUID
 
 /**
  * Privacy-safe operational telemetry record.
- * Uses thread-safe java.time.format.DateTimeFormatter (replaces legacy SimpleDateFormat)
- * and never stores OTP codes, SMS bodies, or SMTP credentials.
+ * Uses thread-safe java.time.format.DateTimeFormatter and never stores OTP codes or SMS bodies.
  */
 data class DiagnosticEvent(
     val id: String = UUID.randomUUID().toString(),
@@ -23,11 +22,9 @@ data class DiagnosticEvent(
         SMS_DETECTED,
         PARSED,
         OTP_MATCHED,
-        NON_OTP_SKIPPED,
+        NON_OTP_MATCHED,
         ENCRYPTED,
-        EMAIL_DISPATCHED,
-        EMAIL_SENT,
-        EMAIL_FAILURE,
+        SECURITY_FILTERED,
         SENT_SUCCESS,
         SENT_FAILURE,
         DELIVERY_CONFIRMED,
@@ -47,12 +44,6 @@ data class DiagnosticEvent(
         fun maskPhoneNumber(number: String?): String {
             if (number.isNullOrBlank()) return "Unknown"
             val trimmed = number.trim()
-            val atIdx = trimmed.indexOf('@')
-            if (atIdx >= 0) {
-                val user = trimmed.substring(0, atIdx)
-                val domain = trimmed.substring(atIdx + 1)
-                return if (user.length > 3) "${user.take(3)}***@$domain" else "***@$domain"
-            }
             return if (trimmed.length > 5) {
                 "${trimmed.take(3)}***${trimmed.takeLast(2)}"
             } else {

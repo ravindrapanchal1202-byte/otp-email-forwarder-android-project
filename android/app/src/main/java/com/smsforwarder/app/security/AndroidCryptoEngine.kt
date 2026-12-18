@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.logging.Level
+import java.util.logging.Logger
 import javax.crypto.Cipher
 import javax.crypto.Mac
 import javax.crypto.SecretKey
@@ -29,11 +31,10 @@ data class DecryptedSmsResult(
 /**
  * High-performance Android Native AES-256-GCM Cryptographic Engine (SEC-SMS-V2).
  *
- * Optimizations & Modern APIs:
  * - Uses standard java.util.Base64 (API 26+) — fast and JVM unit-test compatible.
- * - Reuses a single thread-safe SecureRandom instance instead of instantiating per encryption.
- * - Enforces 256-bit AES keys, keyed HMAC-SHA256 SIM binding, full AAD authentication,
- *   constant-time verification (MessageDigest.isEqual), and transient key buffer zeroization.
+ * - Reuses a single thread-safe SecureRandom instance.
+ * - Binds ciphertext AAD strictly to the hardcoded destination mobile number (+919396308530)
+ *   and optional keyed HMAC-SHA256 SIM lock tag.
  */
 object AndroidCryptoEngine {
 
@@ -43,6 +44,7 @@ object AndroidCryptoEngine {
     private const val IV_LENGTH_BYTES = 12
     private const val REQUIRED_KEY_BYTES = 32
     const val ENVELOPE_PREFIX_V2 = "SEC-SMS-V2"
+    private val logger = Logger.getLogger("AndroidCryptoEngine")
 
     private val secureRandom = SecureRandom()
     private val base64Encoder = Base64.getEncoder()
@@ -55,7 +57,7 @@ object AndroidCryptoEngine {
         plaintext: String,
         keyHex: String,
         targetSimIdentifier: String? = null,
-        boundRecipientEmail: String = ForwardingConfig.STATIC_DESTINATION_EMAIL
+        boundDestinationNumber: String = ForwardingConfig.STATIC_DESTINATION_MOBILE
     ): EncryptedSmsResult {
         require(ForwardingConfig.isValidAes256KeyHex(keyHex)) {
             "Invalid AES-256 key: must be a high-entropy 64-character hex string (256 bits)."
@@ -78,7 +80,7 @@ object AndroidCryptoEngine {
                 null
             }
 
-            val aadString = buildAad(boundRecipientEmail, simTag)
+            val aadString = buildAad(boundDestinationNumber, simTag)
 
             val cipher = Cipher.getInstance(ALGORITHM)
             cipher.init(Cipher.ENCRYPT_MODE, secretKey, GCMParameterSpec(TAG_LENGTH_BITS, iv))
@@ -116,7 +118,7 @@ object AndroidCryptoEngine {
         encryptedPayload: String,
         keyHex: String,
         currentDeviceSimIdentifier: String? = null,
-        boundRecipientEmail: String = ForwardingConfig.STATIC_DESTINATION_EMAIL
+        boundDestinationNumber: String = ForwardingConfig.STATIC_DESTINATION_MOBILE
     ): DecryptedSmsResult {
         if (!ForwardingConfig.isValidAes256KeyHex(keyHex)) {
             return DecryptedSmsResult(
@@ -187,7 +189,7 @@ object AndroidCryptoEngine {
 
             val cipher = Cipher.getInstance(ALGORITHM)
             cipher.init(Cipher.DECRYPT_MODE, secretKey, GCMParameterSpec(TAG_LENGTH_BITS, iv))
-            cipher.updateAAD(buildAad(boundRecipientEmail, expectedSimTag).toByteArray(StandardCharsets.UTF_8))
+            cipher.updateAAD(buildAad(boundDestinationNumber, expectedSimTag).toByteArray(StandardCharsets.UTF_8))
 
             val decryptedBytes = cipher.doFinal(cipherWithTag)
             DecryptedSmsResult(
@@ -195,10 +197,11 @@ object AndroidCryptoEngine {
                 plaintext = String(decryptedBytes, StandardCharsets.UTF_8),
                 simVerified = expectedSimTag != null
             )
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            logger.log(Level.FINE, "AES-256-GCM decrypt rejected: {0}", e.javaClass.simpleName)
             DecryptedSmsResult(
                 success = false,
-                errorMessage = "Authentication failed: wrong AES-256 key, tampered package, or mismatched recipient."
+                errorMessage = "Authentication failed: wrong AES-256 key, tampered package, or mismatched destination."
             )
         } finally {
             keyBytes.fill(0)
@@ -210,13 +213,13 @@ object AndroidCryptoEngine {
         mac.init(SecretKeySpec(keyBytes, HMAC_ALGORITHM))
         val input = "SIM-BIND-V2:${simDetails.trim().lowercase()}"
         val digest = mac.doFinal(input.toByteArray(StandardCharsets.UTF_8))
-        return bytesToHex(digest, limitBytes = 16) // 32-hex char (128-bit) keyed tag
+        return bytesToHex(digest, limitBytes = 16)
     }
 
-    private fun buildAad(recipientEmail: String, simTag: String?): String {
-        val normRecipient = recipientEmail.trim().lowercase()
+    private fun buildAad(destinationNumber: String, simTag: String?): String {
+        val normDest = destinationNumber.trim().replace(" ", "").replace("-", "")
         val simPart = simTag ?: "NONE"
-        return "$ENVELOPE_PREFIX_V2|TO:$normRecipient|SIM:$simPart"
+        return "$ENVELOPE_PREFIX_V2|TO:$normDest|SIM:$simPart"
     }
 
     fun generateRandomKeyHex(): String {

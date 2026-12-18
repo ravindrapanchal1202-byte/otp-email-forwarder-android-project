@@ -1,4 +1,4 @@
-name: Build Signed Release APK
+name: Build SMS Forwarder APK
 
 on:
   push:
@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build, Sign & Test Release APK
+    name: Build & Test Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -40,67 +40,46 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Setup Gradle 8.10.2
+      - name: Setup Gradle 9.9.4
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.10.2'
+          gradle-version: '9.9.4'
 
-      - name: Run Unit Tests & Build Release APK
+      - name: Run Unit Tests, Lint & Build APK + AAB
         working-directory: ${{ steps.detect.outputs.project_dir }}
         run: |
           if [ -f "./gradlew" ]; then
             sed -i 's/\r$//' ./gradlew
             chmod +x ./gradlew
-            ./gradlew test assembleRelease --stacktrace
+            ./gradlew test assembleDebug bundleRelease --stacktrace
           else
-            echo "gradlew not found in ${{ steps.detect.outputs.project_dir }} — falling back to Gradle 8.10.2"
-            gradle test assembleRelease --stacktrace
+            echo "gradlew not found in ${{ steps.detect.outputs.project_dir }} — falling back to Gradle 9.9.4"
+            gradle test assembleDebug bundleRelease --stacktrace
           fi
 
-      - name: Sign & Verify Release APK
+      - name: Verify APK Signature & Output
         working-directory: ${{ steps.detect.outputs.project_dir }}
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          # Decode keystore from secret
-          echo "$KEYSTORE_BASE64" | base64 -d > release.jks
-
-          # Locate build-tools (zipalign & apksigner)
-          BUILD_TOOLS_DIR=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -maxdepth 1 -mindepth 1 | sort -V | tail -n 1)
-          
-          UNSIGNED_APK="app/build/outputs/apk/release/app-release-unsigned.apk"
-          ALIGNED_APK="app/build/outputs/apk/release/app-release-aligned.apk"
-          SIGNED_APK="app/build/outputs/apk/release/app-release-signed.apk"
-
-          # Fallback in case build.gradle already outputs app-release.apk
-          if [ ! -f "$UNSIGNED_APK" ] && [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
-            UNSIGNED_APK="app/build/outputs/apk/release/app-release.apk"
+          APK_FILE="app/build/outputs/apk/debug/app-debug.apk"
+          AAB_FILE="app/build/outputs/bundle/release/app-release.aab"
+          ls -lh "$APK_FILE" "$AAB_FILE"
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "$APK_FILE"
           fi
 
-          # Align and sign the APK
-          "$BUILD_TOOLS_DIR/zipalign" -v -p 4 "$UNSIGNED_APK" "$ALIGNED_APK"
-          "$BUILD_TOOLS_DIR/apksigner" sign \
-            --ks release.jks \
-            --ks-pass env:KEYSTORE_PASSWORD \
-            --ks-key-alias "$KEY_ALIAS" \
-            --key-pass env:KEY_PASSWORD \
-            --out "$SIGNED_APK" \
-            "$ALIGNED_APK"
-
-          # Clean up keystore file immediately
-          rm -f release.jks
-
-          # Verify signature
-          ls -lh "$SIGNED_APK"
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose --print-certs "$SIGNED_APK"
-
-      - name: Upload Signed Release APK Artifact
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: sms-forwarder-release-apk
-          path: ${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk/release/app-release-signed.apk
+          name: sms-forwarder-debug-apk
+          path: ${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Upload Release AAB Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: sms-forwarder-release-aab
+          path: ${{ steps.detect.outputs.project_dir }}/app/build/outputs/bundle/release/app-release.aab
           retention-days: 14
           if-no-files-found: error

@@ -1,6 +1,9 @@
 <resources>
     <string name="app_name">SMS Forwarder</string>
     <string name="forwarding_enabled">Forwarding Active</string>
-    <string name="forwarding_disabled">Forwarding Stopped</string>
-    <string name="carrier_warning">Carrier SMS rates and cellular charges may apply when forwarding messages.</string>
+    <string name="forwarding_disabled">Forwarding Paused</string>
+    <string name="carrier_warning">Standard carrier SMS rates apply when forwarding messages.</string>
+    <string name="notification_channel_id">sms_forwarder_alerts</string>
+    <string name="notification_channel_name">SMS Forwarding Alerts</string>
+    <string name="notification_channel_desc">Status alerts when encrypted SMS forwarding succeeds, fails, or loses permissions.</string>
 </resources>

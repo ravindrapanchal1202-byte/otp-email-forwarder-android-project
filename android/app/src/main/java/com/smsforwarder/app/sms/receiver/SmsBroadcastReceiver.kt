@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.provider.Telephony
+import android.util.Log
 import com.smsforwarder.app.forwarding.ForwardingEngine
 import com.smsforwarder.app.sms.parser.SmsMessageParser
 import kotlinx.coroutines.CoroutineScope
@@ -35,18 +36,20 @@ class SmsBroadcastReceiver : BroadcastReceiver() {
                         ForwardingEngine.getInstance(appContext).processIncomingSms(parsedMessage)
                     }
                 }
-            } catch (_: Exception) {
-                // Fail-safe: prevent unhandled exceptions from affecting system broadcast dispatch
+            } catch (e: Exception) {
+                Log.e(TAG, "Error handling SMS broadcast: ${e.javaClass.simpleName}")
             } finally {
                 try {
                     pendingResult.finish()
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed finishing broadcast pendingResult: ${e.javaClass.simpleName}")
                 }
             }
         }
     }
 
     companion object {
+        private const val TAG = "SmsBroadcastReceiver"
         private const val BROADCAST_TIMEOUT_MS = 8_500L
         private val sharedScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     }

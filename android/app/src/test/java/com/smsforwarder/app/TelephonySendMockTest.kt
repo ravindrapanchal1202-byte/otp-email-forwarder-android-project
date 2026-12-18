@@ -1,5 +1,6 @@
 package com.smsforwarder.app
 
+import com.smsforwarder.app.data.model.ForwardingConfig
 import com.smsforwarder.app.telephony.TelephonyAdapter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -36,18 +37,18 @@ class TelephonySendMockTest {
     @Test
     fun testMockTelephonySubmissionSuccess() {
         val mock = MockTelephonyAdapter(shouldSucceed = true, partCount = 2)
-        val result = mock.sendSms("+15551234567", "Test message", 1)
+        val result = mock.sendSms(ForwardingConfig.STATIC_DESTINATION_MOBILE, "SEC-SMS-V2:mock", 1)
 
         assertTrue(result is TelephonyAdapter.SendResult.Submitted)
         assertEquals(2, (result as TelephonyAdapter.SendResult.Submitted).partCount)
-        assertEquals("+15551234567", mock.lastDestination)
+        assertEquals("+919396308530", mock.lastDestination)
         assertEquals(1, mock.lastSubId)
     }
 
     @Test
     fun testMockTelephonySubmissionFailure() {
         val mock = MockTelephonyAdapter(shouldSucceed = false, failureReason = "Radio turned off")
-        val result = mock.sendSms("+15551234567", "Test message", -1)
+        val result = mock.sendSms(ForwardingConfig.STATIC_DESTINATION_MOBILE, "SEC-SMS-V2:mock", -1)
 
         assertTrue(result is TelephonyAdapter.SendResult.Failed)
         assertEquals("Radio turned off", (result as TelephonyAdapter.SendResult.Failed).reason)
