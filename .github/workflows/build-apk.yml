@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    name: Build & Test Android APK
+    name: Build, Sign & Test Android APKs + AAB
     runs-on: ubuntu-latest
 
     steps:
@@ -45,28 +45,95 @@ jobs:
         with:
           gradle-version: '9.9.4'
 
-      - name: Run Unit Tests, Lint & Build APK + AAB
+      # ------------------------------------------------------------------------
+      # Release APK / AAB Signing Configuration
+      # To sign release.apk & release.aab with your permanent Play Store key,
+      # add these 4 Repository Secrets in GitHub (Settings -> Secrets -> Actions):
+      #   - ANDROID_KEYSTORE_BASE64   (base64 -w0 release-keystore.jks)
+      #   - ANDROID_KEYSTORE_PASSWORD
+      #   - ANDROID_KEY_ALIAS
+      #   - ANDROID_KEY_PASSWORD
+      # If those secrets are not configured, CI generates an ephemeral signing
+      # keystore so app-release.apk is still validly signed and installable.
+      # ------------------------------------------------------------------------
+      - name: Prepare Release Signing Keystore
+        working-directory: ${{ steps.detect.outputs.project_dir }}
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_ENV: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS_ENV: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS_ENV" ] && [ -n "$KEY_PASS_ENV" ]; then
+            KS_FILE="${{ runner.temp }}/release-upload.jks"
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_FILE"
+            chmod 600 "$KS_FILE"
+            {
+              echo "ANDROID_KEYSTORE_PATH=$KS_FILE"
+              echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS"
+              echo "ANDROID_KEY_ALIAS=$KEY_ALIAS_ENV"
+              echo "ANDROID_KEY_PASSWORD=$KEY_PASS_ENV"
+            } >> "$GITHUB_ENV"
+            echo "Configured permanent release keystore from GitHub Secrets."
+          elif [ -f "keystore.properties" ]; then
+            echo "Using repository-local keystore.properties for release signing."
+          else
+            KS_FILE="${{ runner.temp }}/release-ephemeral.jks"
+            EPHEMERAL_PASS="$(openssl rand -hex 16)"
+            echo "::add-mask::$EPHEMERAL_PASS"
+            rm -f "$KS_FILE"
+            keytool -genkeypair -v \
+              -keystore "$KS_FILE" \
+              -storetype PKCS12 \
+              -storepass "$EPHEMERAL_PASS" \
+              -alias smsforwarder-ci \
+              -keypass "$EPHEMERAL_PASS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 3650 \
+              -dname "CN=SMSForwarder CI, OU=Mobile, O=SMSForwarder, L=IN, C=IN" >/dev/null 2>&1
+            chmod 600 "$KS_FILE"
+            {
+              echo "ANDROID_KEYSTORE_PATH=$KS_FILE"
+              echo "ANDROID_KEYSTORE_PASSWORD=$EPHEMERAL_PASS"
+              echo "ANDROID_KEY_ALIAS=smsforwarder-ci"
+              echo "ANDROID_KEY_PASSWORD=$EPHEMERAL_PASS"
+            } >> "$GITHUB_ENV"
+            echo "Generated ephemeral CI keystore so app-release.apk is signed and installable on Android devices."
+          fi
+
+      - name: Run Unit Tests, Build Debug APK, Release APK & Release AAB
         working-directory: ${{ steps.detect.outputs.project_dir }}
         run: |
           if [ -f "./gradlew" ] && [ -f "gradle/wrapper/distributions/gradle-9.9.4-bin.zip" ]; then
             sed -i 's/\r$//' ./gradlew
             chmod +x ./gradlew
-            ./gradlew test assembleDebug bundleRelease --stacktrace
+            ./gradlew test assembleDebug assembleRelease bundleRelease --stacktrace
           else
             echo "Local gradle-9.9.4-bin.zip not bundled in checkout; using Gradle 9.9.4 from setup-gradle"
-            gradle test assembleDebug bundleRelease --stacktrace
+            gradle test assembleDebug assembleRelease bundleRelease --stacktrace
           fi
 
-      - name: Verify APK Signature & Output
+      - name: Verify APK Signatures & Outputs
         working-directory: ${{ steps.detect.outputs.project_dir }}
         run: |
-          APK_FILE="app/build/outputs/apk/debug/app-debug.apk"
-          AAB_FILE="app/build/outputs/bundle/release/app-release.aab"
-          ls -lh "$APK_FILE" "$AAB_FILE"
+          DEBUG_APK="app/build/outputs/apk/debug/app-debug.apk"
+          RELEASE_APK="app/build/outputs/apk/release/app-release.apk"
+          RELEASE_AAB="app/build/outputs/bundle/release/app-release.aab"
+          ls -lh "$DEBUG_APK" "$RELEASE_APK" "$RELEASE_AAB"
           APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name "apksigner" 2>/dev/null | sort -V | tail -n 1 || true)
           if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose --print-certs "$APK_FILE"
+            "$APKSIGNER" verify --verbose --print-certs "$DEBUG_APK"
+            "$APKSIGNER" verify --verbose --print-certs "$RELEASE_APK"
           fi
+
+      - name: Upload Release APK Artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: sms-forwarder-release-apk
+          path: ${{ steps.detect.outputs.project_dir }}/app/build/outputs/apk/release/app-release.apk
+          retention-days: 14
+          if-no-files-found: error
 
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v7
@@ -83,3 +150,7 @@ jobs:
           path: ${{ steps.detect.outputs.project_dir }}/app/build/outputs/bundle/release/app-release.aab
           retention-days: 14
           if-no-files-found: error
+
+      - name: Clean Up Ephemeral Keystore Files
+        if: always()
+        run: rm -f "${{ runner.temp }}/release-upload.jks" "${{ runner.temp }}/release-ephemeral.jks"
