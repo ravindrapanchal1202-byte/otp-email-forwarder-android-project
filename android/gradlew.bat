@@ -98,8 +98,12 @@ goto exitWithErrorLevel
 
 :execute
 @rem Setup the command line
-
-
+if not exist "%APP_HOME%\gradle\wrapper\distributions\gradle-9.9.4-bin.zip" (
+    echo Local archive gradle-9.9.4-bin.zip not bundled in checkout; downloading once...
+    if not exist "%APP_HOME%\gradle\wrapper\distributions" mkdir "%APP_HOME%\gradle\wrapper\distributions"
+    powershell -NoProfile -Command "Invoke-WebRequest -UseBasicParsing -Uri 'https://services.gradle.org/distributions/gradle-9.9.4-bin.zip' -OutFile '%APP_HOME%\gradle\wrapper\distributions\gradle-9.9.4-bin.zip'"
+    if errorlevel 1 goto exitWithErrorLevel
+)
 
 @rem Execute gradlew
 @rem endlocal doesn't take effect until after the line is parsed and variables are expanded

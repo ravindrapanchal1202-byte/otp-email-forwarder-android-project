@@ -208,6 +208,34 @@ DEFAULT_JVM_OPTS='"-Xmx64m" "-Xms64m"'
 #   * For example: A user cannot expect ${Hostname} to be expanded, as it is an environment variable and will be
 #     treated as '${Hostname}' itself on the command line.
 
+# Ensure bundled Gradle distribution exists locally when configured with relative distributions/*.zip
+LOCAL_DIST_REL=$( sed -n 's/^distributionUrl=distributions\///p' "$APP_HOME/gradle/wrapper/gradle-wrapper.properties" 2>/dev/null | tr -d '\r' )
+if [ -n "$LOCAL_DIST_REL" ]; then
+    LOCAL_DIST_FILE="$APP_HOME/gradle/wrapper/distributions/$LOCAL_DIST_REL"
+    if [ ! -f "$LOCAL_DIST_FILE" ]; then
+        OFFLINE_MODE=false
+        for arg do
+            case $arg in
+                --offline) OFFLINE_MODE=true ;;
+            esac
+        done
+        if "$OFFLINE_MODE" ; then
+            die "ERROR: Missing $LOCAL_DIST_FILE while --offline was requested. Run scripts/prepare-dependencies.sh first."
+        fi
+        mkdir -p "$APP_HOME/gradle/wrapper/distributions"
+        DIST_URL="https://services.gradle.org/distributions/$LOCAL_DIST_REL"
+        TMP_DIST_FILE="$LOCAL_DIST_FILE.part"
+        echo "Local archive $LOCAL_DIST_REL not bundled in checkout; downloading $DIST_URL once..."
+        if command -v curl >/dev/null 2>&1 ; then
+            curl -fSL "$DIST_URL" -o "$TMP_DIST_FILE" && mv -f "$TMP_DIST_FILE" "$LOCAL_DIST_FILE" || { rm -f "$TMP_DIST_FILE"; die "ERROR: Failed to download $DIST_URL"; }
+        elif command -v wget >/dev/null 2>&1 ; then
+            wget -qO "$TMP_DIST_FILE" "$DIST_URL" && mv -f "$TMP_DIST_FILE" "$LOCAL_DIST_FILE" || { rm -f "$TMP_DIST_FILE"; die "ERROR: Failed to download $DIST_URL"; }
+        else
+            die "ERROR: Missing $LOCAL_DIST_FILE and neither curl nor wget is installed to fetch $DIST_URL."
+        fi
+    fi
+fi
+
 set -- \
         "-Dorg.gradle.appname=$APP_BASE_NAME" \
         -jar "$APP_HOME/gradle/wrapper/gradle-wrapper.jar" \

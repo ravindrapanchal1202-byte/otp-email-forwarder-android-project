@@ -48,12 +48,12 @@ jobs:
       - name: Run Unit Tests, Lint & Build APK + AAB
         working-directory: ${{ steps.detect.outputs.project_dir }}
         run: |
-          if [ -f "./gradlew" ]; then
+          if [ -f "./gradlew" ] && [ -f "gradle/wrapper/distributions/gradle-9.9.4-bin.zip" ]; then
             sed -i 's/\r$//' ./gradlew
             chmod +x ./gradlew
             ./gradlew test assembleDebug bundleRelease --stacktrace
           else
-            echo "gradlew not found in ${{ steps.detect.outputs.project_dir }} — falling back to Gradle 9.9.4"
+            echo "Local gradle-9.9.4-bin.zip not bundled in checkout; using Gradle 9.9.4 from setup-gradle"
             gradle test assembleDebug bundleRelease --stacktrace
           fi
 
